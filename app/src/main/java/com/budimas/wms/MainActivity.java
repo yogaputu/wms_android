@@ -12,10 +12,14 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -39,6 +43,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.ColorUtils;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.print.PrintHelper;
 
 import com.google.mlkit.vision.barcode.common.Barcode;
@@ -70,7 +78,11 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final int REQ_ENABLE_BLUETOOTH = 701;
     private static final int REQ_BLUETOOTH_PERMISSIONS = 702;
+    private static final int REQ_WMS_SCANNER = 704;
     private static final String UI_PREF_NAME = "budimas_wms_ui";
+    private static final String KEY_NATIVE_SCANNER = "prefer_native_scanner";
+    private final ScannerSession scannerSession = new ScannerSession();
+    private int nativeScanTicket;
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String THEME_SYSTEM = "Sistem";
     private static final String THEME_LIGHT = "Terang";
@@ -86,6 +98,7 @@ public class MainActivity extends Activity {
     private int ROW_BORDER = Color.rgb(234, 239, 247);
     private int GREEN = Color.rgb(25, 135, 84);
     private int AMBER = Color.rgb(176, 120, 0);
+    private static final int PRIMARY_FILL = Color.rgb(37, 99, 235);
     private static final Pattern WMS_RACK_PATTERN = Pattern.compile("G\\d+R\\d+L\\d+K\\d+N\\d+", Pattern.CASE_INSENSITIVE);
     private static final Pattern WMS_PRODUCT_PATTERN = Pattern.compile("[A-Z0-9][A-Z0-9._-]{3,}", Pattern.CASE_INSENSITIVE);
     private static final Pattern WMS_MANIFEST_PATTERN = Pattern.compile("\\b(?:MNF|RETUR)-[A-Z0-9-]+\\b", Pattern.CASE_INSENSITIVE);
@@ -117,7 +130,12 @@ public class MainActivity extends Activity {
     private String transactionTypeFilter = "";
     private String loadingQuery = "";
     private JSONObject loadingSelection;
+    private JSONArray loadingProgress = new JSONArray();
     private boolean pickingByVariant = true;
+    private boolean loadingByVariant = true;
+    private String loadingItemSearch = "";
+    private EditText loadingSearchField;
+    private final java.util.LinkedHashSet<String> loadingExpandedGroups = new java.util.LinkedHashSet<>();
     private boolean shipmentPickingEditable = false;
     private String droppingDriverQuery = "";
     private String quarantineQuery = "";
@@ -214,6 +232,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_WMS_SCANNER) {
+            int ticket = nativeScanTicket;
+            nativeScanTicket = 0;
+            boolean sameForm = scannerSession.matches(ticket, currentScreen);
+            scannerSession.finish(ticket);
+            if (resultCode != RESULT_OK) return;
+            if (!sameForm || data == null || data.getIntExtra(WmsScannerActivity.EXTRA_TICKET, 0) != ticket) {
+                toast("Halaman scan sudah berubah. Buka kembali form dan scan ulang.");
+                return;
+            }
+            String payload = data.getStringExtra(WmsScannerActivity.EXTRA_PAYLOAD);
+            if (payload != null && !payload.trim().isEmpty()) handleScanResult(payload.trim());
+            return;
+        }
         if (requestCode == REQ_ENABLE_BLUETOOTH) {
             if (resultCode == RESULT_OK) {
                 toast("Bluetooth aktif");
@@ -257,10 +289,13 @@ public class MainActivity extends Activity {
 
     private void showLogin() {
         currentScreen = "login";
+        applyThemeColors();
+        applySystemBars();
         LinearLayout root = vertical();
         root.setBackgroundColor(BG);
         root.setGravity(Gravity.CENTER);
-        root.setPadding(dp(18), dp(18), dp(18), dp(18));
+        root.setPadding(dp(24), dp(16), dp(24), dp(16));
+        applyContentInsets(root);
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout wrapper = vertical();
@@ -268,23 +303,34 @@ public class MainActivity extends Activity {
         wrapper.setPadding(0, dp(22), 0, dp(22));
         scroll.addView(wrapper, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.budimas_logo_full);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setBackground(round(Color.WHITE, Color.WHITE, 14));
+        logo.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(176), dp(72));
+        logoLp.setMargins(0, 0, 0, dp(16));
+        wrapper.addView(logo, logoLp);
         TextView brand = title("Budimas WMS", 28);
         brand.setGravity(Gravity.CENTER);
         wrapper.addView(brand);
 
-        TextView endpoint = small(AuthSession.API_BASE_URL);
+        TextView endpoint = small("Operasional gudang dalam satu genggaman");
         endpoint.setGravity(Gravity.CENTER);
-        endpoint.setTextColor(BLUE);
         wrapper.addView(endpoint);
-        wrapper.addView(space(18));
+        wrapper.addView(space(24));
 
         LinearLayout form = card();
-        form.addView(sectionTitle("Login"));
-        form.addView(body("Masuk memakai akun Budimas seperti di aplikasi web."));
+        form.addView(sectionTitle("Selamat datang"));
+        form.addView(body("Masuk dengan akun Budimas Anda."));
+        form.addView(space(16));
 
         EditText username = input("", "Username / email", InputType.TYPE_CLASS_TEXT);
         EditText password = input("", "Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(small("Username / email"));
         form.addView(username);
+        form.addView(space(8));
+        form.addView(small("Password"));
         form.addView(password);
 
         TextView error = body("");
@@ -754,7 +800,8 @@ public class MainActivity extends Activity {
             });
         };
         body.addView(secondaryButton("Cari", v -> load.run()));
-        dialog[0] = new AlertDialog.Builder(this).setTitle(pallet ? "Pilih Pallet" : "Pilih Rak Titipan").setView(body).setNegativeButton("Batal", null).create();
+        body.setBackgroundColor(CARD);
+        dialog[0] = dialogBuilder().setTitle(pallet ? "Pilih Pallet" : "Pilih Rak Titipan").setView(body).setNegativeButton("Batal", null).create();
         dialog[0].show();
         load.run();
     }
@@ -917,6 +964,18 @@ public class MainActivity extends Activity {
         LinearLayout list = card();
         list.addView(sectionTitle("Item Picking"));
         list.addView(body(rows.length() + " item dari API"));
+        int completedItems = 0;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null && row.optInt("picked_quantity") >= row.optInt("required_quantity")) completedItems++;
+        }
+        list.addView(sectionTitle("Progress Picking Gudang"));
+        list.addView(body("Total item: " + rows.length() + " · Selesai: " + completedItems
+                + " · Belum: " + (rows.length() - completedItems)));
+        android.widget.ProgressBar progress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(Math.max(1, rows.length()));
+        progress.setProgress(completedItems);
+        list.addView(progress);
         EditText picker = input(currentApiPickerName, "Nama picker", InputType.TYPE_CLASS_TEXT);
         list.addView(picker);
         if (rows.length() == 0) {
@@ -1301,11 +1360,11 @@ public class MainActivity extends Activity {
 
     private void renderCheckerList(JSONArray rows, boolean loading, String error) {
         currentScreen = "checker";
-        setShell("Checker Barang", "Cek semua barang per nota pada draf kiriman", "putaway", true);
+        setShell("Checker Barang", "Periksa PCS lepas hasil picking", "putaway", true);
 
         LinearLayout info = card();
         info.addView(sectionTitle("Antrian Checker"));
-        info.addView(body("Semua barang termasuk karton wajib dihitung dan diperiksa sebelum loading. Nota yang kurang picked harus selesai revisi."));
+        info.addView(body("Karton penuh otomatis lolos ke loading. Checker menghitung PCS lepas; nota yang kurang picked tetap memerlukan revisi."));
         content.addView(info);
 
         LinearLayout list = card();
@@ -1371,17 +1430,27 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 int picked = parseOptionalInt(detail, 0, "picked_quantity", "qty_picked", "qty");
+                int required = checkerRequiredQuantity(detail);
                 items.addView(title(fallback(first(detail, "nama_barang", "product_name"),
                         fallback(first(detail, "kode_barang", "product_code"), "Produk")), 15));
                 items.addView(small("Kode: " + fallback(first(detail, "kode_barang", "product_code"), "-")
                         + " | Tipe: " + fallback(first(detail, "handling_class"), "SMALL")
-                        + " | Picked: " + configuredQtyText(picked, detail)));
-                boolean carton = false; // Every shipment line requires an actual checker count.
-                EditText qty = input(carton ? String.valueOf(picked) : "", "Qty hasil hitung aktual (PCS)", InputType.TYPE_CLASS_NUMBER);
+                        + " | Picked: " + loadingCartonQtyText(picked, detail)));
+                boolean fullRecheck = detail.optBoolean("requires_full_recheck", false);
+                items.addView(small(fullRecheck ? "Hasil NG sebelumnya: hitung ulang seluruh " + required + " PCS; tidak otomatis diloloskan."
+                    : (picked - required) + " PCS dalam karton otomatis · " + required + " PCS lepas perlu dicek"));
+                if (required == 0) {
+                    items.addView(badge("Karton penuh · otomatis ke loading", GREEN));
+                    items.addView(sectionDivider());
+                    continue;
+                }
+                boolean carton = false;
+                EditText qty = input("", "Hasil hitung " + required + (fullRecheck ? " PCS (periksa ulang NG)" : " PCS lepas"), InputType.TYPE_CLASS_NUMBER);
                 qty.setEnabled(!carton);
                 items.addView(qty);
                 android.widget.CheckBox damaged = new android.widget.CheckBox(this);
                 damaged.setText("Kondisi rusak (NG)");
+                damaged.setTextColor(INK);
                 damaged.setEnabled(!carton);
                 items.addView(damaged);
                 EditText note = input("", "Catatan wajib jika selisih / rusak", InputType.TYPE_CLASS_TEXT);
@@ -1446,6 +1515,7 @@ public class MainActivity extends Activity {
                 payload.put("checker_name", checkerName);
                 payload.put("dock_code", dockCode);
                 payload.put("items", checkedItems);
+                payload.put("quantity_mode", "LOOSE_PCS");
                 putIfNotEmpty(payload, "user_id", currentUserId());
                 JSONObject result = apiClient.confirmWmsChecker(payload);
                 uiHandler.post(() -> {
@@ -2055,6 +2125,7 @@ public class MainActivity extends Activity {
                                     && a.optString("id_driver").equals(driverIds.get(drivers.getSelectedItemPosition()))
                                     && a.optString("delivery_date").equals(dates.get(days.getSelectedItemPosition()))) {
                                 loadingQuery = "";
+                                loadingItemSearch = "";loadingExpandedGroups.clear();
                                 loadingSelection = a; loadLoadingList(); return;
                             }
                         }
@@ -2073,20 +2144,21 @@ public class MainActivity extends Activity {
     }
 
     private void renderLoadingAssignmentForm(JSONArray vehicles, JSONArray drivers, JSONObject previous) {
-        setShell("Loading Armada", "Pilih kendaraan, driver, dan tanggal pengiriman.", "dashboard", true);
+        currentScreen = "loading_selection";
+        setShell("Checking & Pre-Loading", "Pilih jadwal muatan manifest", "dashboard", true);
         final JSONObject[] vehicle = {findMasterById(vehicles, previous == null ? "" : previous.optString("id_armada"))};
         final JSONObject[] driver = {findMasterById(drivers, previous == null ? "" : previous.optString("id_driver"))};
         final JSONObject[] replacementDriver = {findMasterById(drivers, previous == null ? "" : previous.optString("replacement_driver_id"))};
         final String[] date = {LoadingFormSupport.validIsoDate(previous == null ? "" : previous.optString("delivery_date"))};
         LinearLayout form = card();
         form.addView(sectionTitle("Jadwal Loading"));
-        form.addView(small(vehicles.length() + " armada · " + drivers.length() + " driver dari master sesuai akses akun."));
+        form.addView(small(vehicles.length() + " armada · " + drivers.length() + " driver sesuai akses akun"));
         form.addView(space(16));
-        form.addView(title("Armada", 16));
+        form.addView(title("Pilih Mobil", 14));
         TextView vehicleField = loadingChoiceField("Pilih armada", R.drawable.ic_expand_more);
         form.addView(vehicleField);
         form.addView(space(12));
-        form.addView(title("Driver Jadwal", 16));
+        form.addView(title("Driver", 14));
         TextView driverField = loadingChoiceField("Pilih driver sesuai jadwal", R.drawable.ic_expand_more);
         form.addView(driverField);
         form.addView(space(12));
@@ -2095,9 +2167,13 @@ public class MainActivity extends Activity {
         form.addView(replacementDriverField);
         form.addView(small("Pilih pengganti jika driver jadwal berhalangan. Driver jadwal tetap dipakai untuk mencari barang."));
         form.addView(space(12));
-        form.addView(title("Tanggal Pengiriman", 16));
+        TextView manifestDateLabel=title("Tanggal Manifest",14);
+        form.addView(manifestDateLabel);
         TextView dateField = loadingChoiceField("Pilih tanggal dari kalender", R.drawable.ic_calendar);
         form.addView(dateField);
+        form.addView(space(12));
+        form.addView(title("Helper", 14));
+        form.addView(loadingReadOnlyValue("Mengikuti jadwal kiriman"));
         form.addView(space(12));
         form.addView(small("Driver pengganti dicatat untuk manifest Loading. Armada dan tanggal tetap mengikuti jadwal."));
         Button submit = primaryButton("Tampilkan Barang Lolos Checker", v -> {
@@ -2115,6 +2191,7 @@ public class MainActivity extends Activity {
                 }
                 selection.put("delivery_date", date[0]);
                 loadingQuery = ""; // An old search must not hide goods for the new selection.
+                loadingItemSearch = "";loadingExpandedGroups.clear();
                 loadingSelection = selection;
                 loadLoadingList();
             } catch (Exception error) { toast("Pilihan master tidak valid. Muat ulang daftar armada dan driver."); }
@@ -2151,6 +2228,8 @@ public class MainActivity extends Activity {
         });
         if (vehicles.length() == 0 || drivers.length() == 0) form.addView(body("Master armada atau driver belum tersedia untuk akses akun ini. Periksa data master dan hak cabang/perusahaan."));
         form.addView(submit);
+        form.removeView(manifestDateLabel);form.removeView(dateField);
+        form.addView(manifestDateLabel,3);form.addView(dateField,4);form.addView(space(12),5);
         content.addView(form);
         update.run();
     }
@@ -2204,7 +2283,7 @@ public class MainActivity extends Activity {
         list.setAdapter(adapter);
         int listHeight = Math.min(dp(520), getResources().getDisplayMetrics().heightPixels * 55 / 100);
         pickerBody.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
-        AlertDialog dialog = new AlertDialog.Builder(this, isDarkMode() ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert)
+        AlertDialog dialog = dialogBuilder()
                 .setTitle(label).setView(pickerBody).setNegativeButton("Batal", null).create();
         Runnable filter = () -> {
             filtered.clear();
@@ -2241,7 +2320,10 @@ public class MainActivity extends Activity {
             try {
                 JSONObject response = apiClient.getWmsReadyToLoad(loadingQuery, selectedAssignment);
                 JSONArray rows = normalizeRows(response);
-                uiHandler.post(() -> { if (!isFinishing() && content == pendingContent && loadingSelection == selectedAssignment) renderLoadingList(rows, false, ""); });
+                uiHandler.post(() -> { if (!isFinishing() && content == pendingContent && loadingSelection == selectedAssignment) {
+                    loadingProgress = response.optJSONArray("progress");
+                    renderLoadingList(rows, false, "");
+                } });
             } catch (Exception e) {
                 uiHandler.post(() -> { if (!isFinishing() && content == pendingContent && loadingSelection == selectedAssignment) renderLoadingList(new JSONArray(), false, operatorErrorMessage(e, "Data ready-to-load belum bisa dimuat.")); });
             }
@@ -2250,15 +2332,9 @@ public class MainActivity extends Activity {
 
     private void renderLoadingList(JSONArray rows, boolean loading, String error) {
         currentScreen = "loading";
-        setShell("Loading / Shipping", "Daftar picking siap dimuat", "dashboard", true);
+        setShell("Checking & Pre-Loading", "Daftar muatan manifest", "dashboard", true);
         if (loadingSelection != null) {
-            String driverLabel = first(loadingSelection, "driver");
-            String replacementLabel = first(loadingSelection, "replacement_driver");
-            String driverSummary = replacementLabel.isEmpty()
-                ? driverLabel
-                : driverLabel + " → Pengganti: " + replacementLabel;
-            content.addView(body(first(loadingSelection, "vehicle") + " · " + driverSummary
-                + " · " + first(loadingSelection, "delivery_date")));
+            content.addView(loadingManifestAssignment(rows == null ? null : rows.optJSONObject(0)));
         }
         content.addView(secondaryButton("Ganti Armada / Driver / Tanggal", v -> showLoadingAssignmentForm()));
 
@@ -2277,10 +2353,10 @@ public class MainActivity extends Activity {
         } else {
             search.addView(small(activeFilterText(loadingQuery, "", "Filter loading disembunyikan. Tap untuk cari nota atau produk.")));
         }
-        content.addView(search);
-
         LinearLayout list = card();
-        list.addView(sectionTitle("Ready To Load / Shipping"));
+        content.addView(loadingSectionTitle("Daftar Muatan Manifest"));
+        if (!loading && error.isEmpty()) renderLoadingProgress();
+        content.addView(search);
         if (loading) {
             list.addView(body("Memuat daftar barang siap loading..."));
         } else if (!error.isEmpty()) {
@@ -2334,12 +2410,177 @@ public class MainActivity extends Activity {
         return groups;
     }
 
+    private void renderLoadingProgress() {
+        if (loadingProgress == null || loadingProgress.length() == 0) return;
+        LinearLayout summary = card();
+        int total = 0, picked = 0;
+        for (int i=0; i<loadingProgress.length(); i++) {
+            JSONObject row = loadingProgress.optJSONObject(i);
+            if (row == null) continue;
+            total += row.optInt("total_items"); picked += row.optInt("picked_items");
+        }
+        LinearLayout top = horizontal();
+        TextView heading = title("STATUS PROGRES PICKING GUDANG", 12); heading.setTextColor(BLUE);
+        top.addView(heading, new LinearLayout.LayoutParams(0,-2,1));
+        top.addView(badge(loadingProgressPercent(picked,total)+" Selesai",BLUE));
+        summary.addView(top); summary.addView(space(12));
+        summary.addView(loadingProgressBar(picked,total)); summary.addView(space(14));
+        LinearLayout metrics = horizontal(); metrics.setBaselineAligned(false);
+        metrics.addView(loadingMetric("DRAF",loadingProgress.length(),INK));
+        metrics.addView(loadingMetric("TOTAL ITEM",total,INK));
+        metrics.addView(loadingMetric("PICKED",picked,GREEN));
+        metrics.addView(loadingMetric("BELUM",Math.max(0,total-picked),Color.rgb(192,52,65)));
+        summary.addView(metrics); summary.addView(space(10));
+        summary.addView(small("Seluruh draf pada pilihan armada, driver, dan tanggal ini."));
+        content.addView(summary);
+        content.addView(loadingSectionTitle("Rekapitulasi & QR Code per Draf"));
+        for (int i=0; i<loadingProgress.length(); i++) {
+            JSONObject row = loadingProgress.optJSONObject(i); if (row==null) continue;
+            String reference = row.optString("reference");
+            LinearLayout draft = card(); draft.setPadding(dp(12),dp(14),dp(12),dp(14));
+            LinearLayout draftRow = horizontal();
+            if (!reference.isEmpty()) {
+                try {
+                    ImageView qr = new ImageView(this); qr.setImageBitmap(QrUtils.createQrBitmap(reference,240));
+                    qr.setContentDescription("QR draf "+reference);qr.setBackgroundColor(Color.WHITE);qr.setPadding(dp(5),dp(5),dp(5),dp(5));
+                    LinearLayout.LayoutParams qrLp=new LinearLayout.LayoutParams(dp(72),dp(72));qrLp.setMargins(0,0,dp(12),0);draftRow.addView(qr,qrLp);
+                } catch (Exception ignored) { draftRow.addView(small("QR belum tersedia")); }
+            }
+            LinearLayout draftInfo=vertical();
+            LinearLayout draftHeading=horizontal();
+            draftHeading.addView(title("Draf: "+fallback(reference,"Belum tersedia"),14),new LinearLayout.LayoutParams(0,-2,1));
+            draftHeading.addView(badge(loadingProgressPercent(row.optInt("picked_items"),row.optInt("total_items")),BLUE));
+            draftInfo.addView(draftHeading);
+            String picker=first(row,"picked_by_name","picker_name","PickedBy");
+            if(!picker.isEmpty())draftInfo.addView(small("Picked by: "+picker));
+            draftInfo.addView(space(8));draftInfo.addView(loadingProgressBar(row.optInt("picked_items"),row.optInt("total_items")));
+            draftInfo.addView(space(6));draftInfo.addView(small("Item selesai: "+row.optInt("picked_items")+" / "+row.optInt("total_items")
+                +" · "+row.optInt("note_count")+" nota · Checker "+row.optInt("checked_items")));
+            draftRow.addView(draftInfo,new LinearLayout.LayoutParams(0,-2,1));draft.addView(draftRow);content.addView(draft);
+        }
+    }
+
     private String loadingScheduleKey(JSONObject item) {
         String key = safe(first(item, "ScheduleKey", "schedule_key")).trim();
         if (!key.isEmpty()) {
             return key;
         }
         return "UNSCHEDULED|" + fallback(first(item, "wms_task_detail_id", "Nota", "NoFaktur"), "unknown");
+    }
+
+    // Presentation-only summaries; quantities submitted to the API stay on the original rows.
+    private TextView loadingSectionTitle(String label) {
+        TextView heading=sectionTitle(label);heading.setTextColor(BLUE);return heading;
+    }
+
+    private TextView loadingReadOnlyValue(String value) {
+        TextView field=body(value);field.setTextColor(INK);field.setTextSize(16);
+        field.setPadding(0,dp(8),0,dp(10));field.setContentDescription(value+". Informasi dari jadwal.");return field;
+    }
+
+    private LinearLayout loadingManifestAssignment(JSONObject row) {
+        LinearLayout assignment=card();assignment.setPadding(dp(14),dp(8),dp(14),dp(8));
+        String date=fallback(first(row,"ScheduledDeliveryDate","scheduled_delivery_date"),first(loadingSelection,"delivery_date"));
+        if(date.matches("\\d{4}-\\d{2}-\\d{2}.*"))date=date.substring(8,10)+"/"+date.substring(5,7)+"/"+date.substring(0,4);
+        String vehicle=fallback(first(row,"ArmadaRencana","armada_name","vehicle_no"),first(loadingSelection,"vehicle"));
+        String driver=fallback(first(row,"DriverRencana","driver_name"),first(loadingSelection,"driver"));
+        String replacement=first(loadingSelection,"replacement_driver");
+        if(!replacement.isEmpty())driver+=" → "+replacement;
+        String helper=fallback(first(row,"HelperRencana","helper_name"),"Mengikuti jadwal kiriman");
+        String[] labels={"Tanggal Manifest","Pilih Mobil","Driver","Helper"};
+        String[] values={fallback(date,"—"),fallback(vehicle,"—"),fallback(driver,"—"),helper};
+        for(int i=0;i<labels.length;i++){
+            if(i>0){View divider=new View(this);divider.setBackgroundColor(CARD_BORDER);assignment.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));}
+            LinearLayout field=vertical();field.setPadding(0,dp(10),0,dp(10));field.addView(small(labels[i]));
+            TextView value=title(values[i],16);value.setPadding(0,dp(4),0,0);field.addView(value);assignment.addView(field);
+        }
+        return assignment;
+    }
+
+    private String loadingProgressPercent(int picked,int total) {
+        return total<=0?"0%":String.format(Locale.US,"%.1f%%",Math.min(100,100d*picked/total));
+    }
+
+    private android.widget.ProgressBar loadingProgressBar(int picked,int total) {
+        android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(Math.max(total,1));bar.setProgress(Math.max(0,picked));bar.setProgressTintList(ColorStateList.valueOf(readableAccent(GREEN)));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(CARD_BORDER));
+        bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(8)));bar.setContentDescription(picked+" dari "+total+" item selesai");return bar;
+    }
+
+    private LinearLayout loadingMetric(String label,int value,int accent) {
+        LinearLayout metric=vertical();metric.setGravity(Gravity.CENTER);metric.setPadding(dp(2),0,dp(2),0);
+        TextView caption=small(label);caption.setTextSize(10);caption.setGravity(Gravity.CENTER);metric.addView(caption);
+        TextView count=title(String.valueOf(value),18);count.setTextColor(accent==INK?INK:readableAccent(accent));count.setPadding(0,dp(4),0,0);metric.addView(count);
+        metric.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));return metric;
+    }
+
+    private TextView loadingHalfBadge(String label,int accent) {
+        TextView chip=badge(label,accent);chip.setTextSize(12);chip.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        chip.setMinHeight(dp(32));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(0,0,dp(5),0);chip.setLayoutParams(lp);return chip;
+    }
+
+    private int loadingCustomerCount(JSONArray rows) {
+        java.util.LinkedHashSet<String> customers=new java.util.LinkedHashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            String customer=first(row,"CustomerID","id_customer","CustomerName");
+            if(!customer.isEmpty())customers.add(customer);
+        }
+        return customers.size();
+    }
+
+    private long[] loadingUiQuantities(JSONArray rows,boolean allocated) {
+        long ct=0,pc=0,total=0;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            int factor=loadingPackingFactor(row);
+            int rowCt=allocated?row.optInt("loaded_cartons",0):loadingQty(row)/factor;
+            int rowPc=allocated?row.optInt("loaded_pieces",0):loadingQty(row)%factor;
+            int count=LoadingAllocation.pieces(rowCt,rowPc,factor);
+            if(count<0)return new long[]{-1,-1,-1};
+            // When the unit is PCS, never call a piece a carton in a visual recap.
+            if(factor>1)ct+=rowCt;else pc+=rowCt;
+            pc+=rowPc;total+=count;
+        }
+        return new long[]{ct,pc,total};
+    }
+
+    private String loadingUiUnits(JSONArray rows,boolean allocated) {
+        long[] quantities=loadingUiQuantities(rows,allocated);
+        return quantities[2]<0?"—":quantities[0]+" CT | "+quantities[1]+" PC";
+    }
+
+    private String loadingUiLineUnits(int pcs,JSONObject row) {
+        int factor=loadingPackingFactor(row);return factor>1?(pcs/factor)+" CT | "+(pcs%factor)+" PC":pcs+" PC";
+    }
+
+    private String loadingUiRemaining(JSONArray rows) {
+        long ct=0,pc=0;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);int factor=loadingPackingFactor(row);
+            int actual=LoadingAllocation.pieces(row.optInt("loaded_cartons",0),row.optInt("loaded_pieces",0),factor);
+            if(actual<0)return "—";
+            int left=Math.max(0,loadingQty(row)-actual);
+            if(factor>1)ct+=left/factor;else pc+=left;
+            pc+=left%factor;
+        }
+        return ct+" CT | "+pc+" PC";
+    }
+
+    private LinearLayout loadingGrandTotal(JSONArray rows) {
+        java.util.LinkedHashSet<String> drafts=new java.util.LinkedHashSet<>(),products=new java.util.LinkedHashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            String draft=first(row,"ShipmentReference");if(!draft.isEmpty())drafts.add(draft);
+            products.add(first(row,"KodeBarang","Kode","id_produk"));
+        }
+        LinearLayout banner=vertical();banner.setPadding(dp(14),dp(14),dp(14),dp(14));banner.setBackground(round(PRIMARY_FILL,Color.TRANSPARENT,12));
+        TextView heading=small("GRAND TOTAL MUATAN · "+drafts.size()+" DRAF ("+loadingCustomerCount(rows)+" TOKO)");
+        heading.setTextColor(Color.WHITE);heading.setTextSize(11);heading.setTypeface(Typeface.DEFAULT_BOLD);banner.addView(heading);banner.addView(space(9));
+        TextView total=title(products.size()+" SKU Barang     "+loadingUiUnits(rows,false),16);total.setTextColor(Color.WHITE);banner.addView(total);
+        TextView pcs=small("Total "+loadingGroupQty(rows)+" PCS · hanya barang yang sudah lolos checker");pcs.setTextColor(Color.rgb(226,237,255));pcs.setPadding(0,dp(6),0,0);banner.addView(pcs);
+        return banner;
     }
 
     private boolean isScheduledLoadingItem(JSONObject item) {
@@ -2354,7 +2595,7 @@ public class MainActivity extends Activity {
 
     private void renderLoadingConfirm(JSONArray scheduleItems) {
         currentScreen = "loading_confirm";
-        setShell("Konfirmasi Loading", "Driver, armada, dan helper mengikuti jadwal", "dashboard", true);
+        setShell("Checking & Pre-Loading", "Alokasi CT/PCS sesuai hasil checker", "dashboard", true);
         String validationError = loadingScheduleValidationProblem(scheduleItems);
         if (!validationError.isEmpty()) {
             LinearLayout problem = card();
@@ -2369,42 +2610,232 @@ public class MainActivity extends Activity {
 
         JSONObject item = scheduleItems.optJSONObject(0);
         int totalQty = loadingGroupQty(scheduleItems);
+        boolean canAllocate = true;
+        for(int i=0;i<scheduleItems.length();i++) if(!"LOADING".equals(first(scheduleItems.optJSONObject(i),"loading_status"))) canAllocate=false;
 
-        LinearLayout detail = card();
-        detail.addView(sectionTitle("Penugasan Armada (read-only)"));
-        detail.addView(keyValue("Tanggal Kirim", fallback(first(item, "ScheduledDeliveryDate", "scheduled_delivery_date"), "-")));
-        detail.addView(keyValue("Driver", fallback(first(item, "DriverRencana", "driver_name"), "-")));
-        detail.addView(keyValue("Armada", fallback(first(item, "ArmadaRencana", "armada_name", "vehicle_no"), "-")));
-        detail.addView(keyValue("Helper", fallback(first(item, "HelperRencana", "helper_name"), "-")));
-        detail.addView(keyValue("Referensi Draft", fallback(first(item, "CalonNoManifest"), "Dibuat oleh server")));
-        detail.addView(keyValue("Loading Dock", fallback(first(item, "DockRencana"), "Belum diisi")));
-        detail.addView(keyValue("Zona Muatan", fallback(first(item, "ZonaMuatan"), "Belum diisi")));
-        detail.addView(keyValue("Catatan", fallback(first(item, "CatatanPengiriman"), "-")));
+        LinearLayout detail = loadingManifestAssignment(item);
+        java.util.LinkedHashSet<String> draftReferences = new java.util.LinkedHashSet<>();
+        for (int i=0;i<scheduleItems.length();i++) {
+            String reference=first(scheduleItems.optJSONObject(i),"ShipmentReference");
+            if (!reference.isEmpty()) draftReferences.add(reference);
+        }
+        LinearLayout scheduleDetails=vertical();scheduleDetails.setVisibility(View.GONE);
+        scheduleDetails.addView(keyValue("Draf dalam Muatan", draftReferences.isEmpty() ? "—" : android.text.TextUtils.join(", ",draftReferences)));
+        scheduleDetails.addView(keyValue("Loading Dock", fallback(first(item, "DockRencana"), "Belum diisi")));
+        scheduleDetails.addView(keyValue("Zona Muatan", fallback(first(item, "ZonaMuatan"), "Belum diisi")));
+        scheduleDetails.addView(keyValue("Catatan", fallback(first(item, "CatatanPengiriman"), "-")));
+        TextView scheduleToggle=loadingChoiceField("Draf, Dock & Catatan",R.drawable.ic_expand_more);
+        scheduleToggle.setText("Draf, Dock & Catatan");
+        scheduleToggle.setMinHeight(dp(44));scheduleToggle.setContentDescription("Buka rincian jadwal");
+        scheduleToggle.setOnClickListener(v->{boolean show=scheduleDetails.getVisibility()!=View.VISIBLE;scheduleDetails.setVisibility(show?View.VISIBLE:View.GONE);
+            scheduleToggle.setContentDescription((show?"Tutup":"Buka")+" rincian jadwal");});
+        detail.addView(scheduleToggle);detail.addView(scheduleDetails);
         content.addView(detail);
+        content.addView(loadingSectionTitle("Daftar Muatan Manifest"));
+        renderLoadingProgress();
 
         LinearLayout form = card();
-        form.addView(sectionTitle("Item dalam Jadwal Ini"));
-        form.addView(body(scheduleItems.length() + " item / " + totalQty + " PCS akan dimuat dengan penugasan di atas."));
-        int limit = Math.min(scheduleItems.length(), 40);
-        for (int i = 0; i < limit; i++) {
-            JSONObject scheduledItem = scheduleItems.optJSONObject(i);
-            if (scheduledItem == null) {
-                continue;
+        form.setPadding(dp(12),dp(12),dp(12),dp(12));
+        form.addView(loadingGrandTotal(scheduleItems));
+        LinearLayout tabs=horizontal();tabs.setPadding(0,dp(12),0,dp(12));
+        TextView byNota=filterChip("By Nota",!loadingByVariant,v->{loadingByVariant=false;renderLoadingConfirm(scheduleItems);});
+        TextView byVariant=filterChip("By Varian",loadingByVariant,v->{loadingByVariant=true;renderLoadingConfirm(scheduleItems);});
+        byNota.setSelected(!loadingByVariant);byVariant.setSelected(loadingByVariant);
+        tabs.addView(byNota);tabs.addView(byVariant);form.addView(tabs);
+        form.addView(small("Isi CT/PCS per nota, lalu centang setelah diperiksa. Input tetap tersimpan saat mengganti tampilan."));
+        if(!canAllocate) form.addView(small("Klik Mulai Loading terlebih dahulu untuk mengisi dan menyimpan alokasi."));
+        LinearLayout searchRow=horizontal();
+        EditText searchItems = input(loadingItemSearch, "Cari barang / faktur / EAN", InputType.TYPE_CLASS_TEXT);
+        searchRow.addView(searchItems,new LinearLayout.LayoutParams(0,-2,1));
+        TextView scan=navIcon("");Drawable scanIcon=getDrawable(R.drawable.ic_scan).mutate();scanIcon.setTint(BLUE);
+        scan.setCompoundDrawablesRelativeWithIntrinsicBounds(null,scanIcon,null,null);scan.setPadding(dp(10),dp(10),dp(10),dp(10));
+        scan.setContentDescription("Scan barcode untuk mencari muatan");
+        scan.setOnClickListener(v->startScanner("LOADING_SEARCH"));
+        LinearLayout.LayoutParams scanLp=new LinearLayout.LayoutParams(dp(48),dp(48));scanLp.setMargins(dp(8),0,0,0);searchRow.addView(scan,scanLp);
+        form.addView(searchRow);loadingSearchField=searchItems;
+        java.util.ArrayList<android.widget.CheckBox> verifiedItems = new java.util.ArrayList<>();
+        java.util.ArrayList<LinearLayout> manifestCards = new java.util.ArrayList<>();
+        java.util.ArrayList<String> manifestSearch = new java.util.ArrayList<>();
+        LinkedHashMap<String, JSONArray> manifestGroups = new LinkedHashMap<>();
+        for (int i = 0; i < scheduleItems.length(); i++) {
+            JSONObject line = scheduleItems.optJSONObject(i);
+            String key = loadingByVariant ? first(line, "Kode", "KodeBarang", "product_code", "id_produk")
+                    : first(line, "NoFaktur", "Nota", "no_order");
+            if (key.isEmpty()) key = "item-" + i;
+            if (!manifestGroups.containsKey(key)) manifestGroups.put(key, new JSONArray());
+            manifestGroups.get(key).put(line);
+        }
+        for (java.util.Map.Entry<String,JSONArray> entry : manifestGroups.entrySet()) {
+            JSONArray group=entry.getValue();
+            JSONObject firstLine = group.optJSONObject(0);
+            LinearLayout groupCard = vertical();
+            groupCard.setPadding(dp(10), dp(14), dp(10), dp(14));
+            groupCard.setBackground(cardBackground(CARD,CARD_BORDER));
+            LinearLayout.LayoutParams groupLp=new LinearLayout.LayoutParams(-1,-2);groupLp.setMargins(0,dp(10),0,0);groupCard.setLayoutParams(groupLp);
+            String groupTitle = loadingByVariant ? first(firstLine, "Nama", "NamaBarang", "product_name", "Kode")
+                    : first(firstLine, "NoFaktur", "Nota", "no_order");
+            final String expandedKey=(loadingByVariant?"variant|":"nota|")+loadingScheduleKey(firstLine)+"|"+entry.getKey();
+            LinearLayout groupHeader=horizontal();
+            CheckBox groupChecked=new CheckBox(this);groupChecked.setButtonTintList(ColorStateList.valueOf(BLUE));groupChecked.setEnabled(canAllocate);
+            groupChecked.setContentDescription("Periksa seluruh alokasi "+groupTitle);groupHeader.addView(groupChecked,new LinearLayout.LayoutParams(dp(40),dp(48)));
+            ImageView icon=new ImageView(this);icon.setImageResource(loadingByVariant?R.drawable.ic_box:R.drawable.ic_warehouse);icon.setColorFilter(readableAccent(GREEN));
+            icon.setBackground(round(colorWithAlpha(GREEN,15),Color.TRANSPARENT,10));icon.setPadding(dp(8),dp(8),dp(8),dp(8));
+            LinearLayout.LayoutParams iconLp=new LinearLayout.LayoutParams(dp(42),dp(42));iconLp.setMargins(0,0,dp(10),0);groupHeader.addView(icon,iconLp);
+            LinearLayout heading=vertical();heading.addView(title(fallback(groupTitle,"Alokasi muatan"),15));
+            String groupCode=loadingByVariant?first(firstLine,"Kode","KodeBarang","product_code"):first(firstLine,"CustomerName");
+            String groupEan=loadingByVariant?first(firstLine,"EAN","kode_ean","ean"):"";
+            heading.addView(small((loadingByVariant?"Kode: ":"")+fallback(groupCode,"—")+(groupEan.isEmpty()?"":" | EAN: "+groupEan)));
+            groupHeader.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+            TextView expand=navIcon("⌄");expand.setTextSize(22);expand.setMinHeight(dp(44));
+            groupHeader.addView(expand,new LinearLayout.LayoutParams(dp(44),dp(44)));groupCard.addView(groupHeader);
+            LinearLayout firstBadges=horizontal(),secondBadges=horizontal();firstBadges.setPadding(0,dp(10),0,dp(6));
+            TextView pickedBadge=loadingHalfBadge("",BLUE),loadedBadge=loadingHalfBadge("",GREEN),packingBadge=loadingHalfBadge("",AMBER);
+            TextView storesBadge=loadingHalfBadge("Toko: "+loadingCustomerCount(group),Color.rgb(128,73,198));
+            firstBadges.addView(pickedBadge);firstBadges.addView(loadedBadge);secondBadges.addView(packingBadge);secondBadges.addView(storesBadge);
+            groupCard.addView(firstBadges);groupCard.addView(secondBadges);
+            LinearLayout allocationBody=vertical();allocationBody.setPadding(0,dp(12),0,0);groupCard.addView(allocationBody);
+            LinearLayout allocationSummary=vertical();
+            TextView actualBadge=loadingHalfBadge("",GREEN),remainingBadge=loadingHalfBadge("",AMBER);
+            LinearLayout expectedSummary=horizontal(),actualSummary=horizontal();
+            expectedSummary.addView(loadingHalfBadge("Draf: "+loadingUiUnits(group,false),BLUE));
+            expectedSummary.addView(loadingHalfBadge("Picked: "+loadingUiUnits(group,false),BLUE));
+            actualSummary.addView(actualBadge);actualSummary.addView(remainingBadge);
+            allocationSummary.addView(expectedSummary);allocationSummary.addView(space(6));allocationSummary.addView(actualSummary);allocationSummary.addView(space(12));
+            allocationBody.addView(allocationSummary);
+            ArrayList<CheckBox> groupChecks=new ArrayList<>();final boolean[] synchronizing={false};
+            Runnable updateSummary=()->{
+                long[] expected=loadingUiQuantities(group,false),actual=loadingUiQuantities(group,true);
+                pickedBadge.setText("Picked: "+loadingUiUnits(group,false));
+                loadedBadge.setText("Loading: "+(actual[0]<0?"—":actual[0]+" CT"));
+                packingBadge.setText("Packing: "+(actual[1]<0?"—":actual[1]+" PC"));
+                actualBadge.setText("Isi: "+loadingUiUnits(group,true));
+                remainingBadge.setText(actual[2]<0?"Sisa: —":actual[2]>expected[2]?"Lebih: "+(actual[2]-expected[2])+" PC":"Sisa: "+loadingUiRemaining(group));
+                boolean allChecked=!groupChecks.isEmpty();for(CheckBox cb:groupChecks)allChecked&=cb.isChecked();
+                synchronizing[0]=true;groupChecked.setChecked(allChecked);synchronizing[0]=false;
+            };
+            Runnable updateExpansion=()->{
+                boolean expanded=loadingExpandedGroups.contains(expandedKey);allocationBody.setVisibility(expanded?View.VISIBLE:View.GONE);
+                firstBadges.setVisibility(expanded?View.GONE:View.VISIBLE);secondBadges.setVisibility(expanded?View.GONE:View.VISIBLE);
+                expand.setText(expanded?"⌃":"⌄");expand.setContentDescription((expanded?"Tutup":"Buka")+" rincian "+groupTitle);expand.setSelected(expanded);
+            };
+            View.OnClickListener toggleGroup=v->{if(!loadingExpandedGroups.remove(expandedKey))loadingExpandedGroups.add(expandedKey);updateExpansion.run();};
+            expand.setOnClickListener(toggleGroup);heading.setOnClickListener(toggleGroup);icon.setOnClickListener(toggleGroup);updateExpansion.run();
+            StringBuilder searchText = new StringBuilder(groupTitle);
+            for (int i = 0; i < group.length(); i++) {
+                JSONObject line = group.optJSONObject(i);
+                String label = first(line, "NoFaktur", "Nota", "no_order") + " · "
+                        + first(line, "CustomerName") + " · "
+                        + first(line, "Kode", "KodeBarang", "product_code") + " · "
+                        + first(line, "Nama", "NamaBarang", "product_name") + " · "
+                        + loadingCartonQtyText(loadingQty(line), line);
+                String ean = first(line, "kode_ean", "EAN", "ean");
+                LinearLayout allocation=vertical();allocation.setPadding(dp(10),dp(12),dp(10),dp(12));
+                allocation.setBackground(round(SUBTLE,SUBTLE_BORDER,12));
+                LinearLayout.LayoutParams allocationLp=new LinearLayout.LayoutParams(-1,-2);allocationLp.setMargins(0,0,0,dp(10));allocation.setLayoutParams(allocationLp);
+                LinearLayout allocationHeading=horizontal();
+                LinearLayout noteHeading=vertical();
+                TextView noteBadge=badge("NOTA "+(i+1),BLUE);noteBadge.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));noteHeading.addView(noteBadge);
+                noteHeading.addView(title(fallback(first(line,"CustomerName"),first(line,"NoFaktur","Nota","no_order")),14));
+                noteHeading.addView(small("Draf: "+fallback(first(line,"ShipmentReference"),"—")+" | Nota: "+first(line,"NoFaktur","Nota","no_order")));
+                String address=first(line,"CustomerAddress","alamat_customer","customer_address");if(!address.isEmpty())noteHeading.addView(small(address));
+                if(!loadingByVariant)noteHeading.addView(small(first(line,"Kode","KodeBarang")+" · "+first(line,"Nama","NamaBarang")));
+                allocationHeading.addView(noteHeading,new LinearLayout.LayoutParams(0,-2,1));allocation.addView(allocationHeading);
+                android.widget.CheckBox checked = new android.widget.CheckBox(this);
+                checked.setText("Periksa · Req: "+loadingUiLineUnits(loadingQty(line),line));
+                checked.setContentDescription("Sudah diperiksa · "+label + (ean.isEmpty() ? "" : " · EAN " + ean));
+                checked.setTextColor(INK);
+                checked.setTextSize(12);checked.setButtonTintList(ColorStateList.valueOf(BLUE));
+                checked.setEnabled(canAllocate);
+                checked.setChecked(line.optBoolean("loading_verified", false));
+                allocation.addView(checked);groupChecks.add(checked);
+                verifiedItems.add(checked);
+                int factor = loadingPackingFactor(line);
+                LinearLayout quantities = new LinearLayout(this);
+                quantities.setOrientation(LinearLayout.HORIZONTAL);
+                EditText cartons = input(String.valueOf(line.optInt("loaded_cartons",0)),"CT / unit",InputType.TYPE_CLASS_NUMBER);
+                EditText pieces = input(String.valueOf(line.optInt("loaded_pieces",0)),"PCS lepas",InputType.TYPE_CLASS_NUMBER);
+                cartons.setEnabled(canAllocate);pieces.setEnabled(canAllocate);
+                cartons.setContentDescription("CT atau unit untuk "+label); pieces.setContentDescription("PCS lepas untuk "+label);
+                LinearLayout.LayoutParams ctLp=new LinearLayout.LayoutParams(0,-2,1);ctLp.setMargins(0,0,dp(8),0);
+                quantities.addView(cartons,ctLp);
+                quantities.addView(pieces,new LinearLayout.LayoutParams(0,-2,1));
+                allocation.addView(small("1 CT/unit = "+factor+" PCS · Wajib "+loadingQty(line)+" PCS"));
+                LinearLayout labels = horizontal();
+                labels.addView(small(factor > 1 ? "CT / unit" : "PCS"), new LinearLayout.LayoutParams(0,-2,1));
+                labels.addView(small("PCS lepas"), new LinearLayout.LayoutParams(0,-2,1));
+                allocation.addView(labels);
+                allocation.addView(quantities);
+                TextView allocationStatus = small(""); allocation.addView(allocationStatus);
+                Runnable updateQuantity = () -> {
+                    int ct=LoadingAllocation.whole(value(cartons)), pc=LoadingAllocation.whole(value(pieces));
+                    int actual=LoadingAllocation.pieces(ct,pc,factor);
+                    try { line.put("loaded_cartons",ct); line.put("loaded_pieces",pc); } catch(Exception ignored) {}
+                    allocationStatus.setText(actual<0 ? "Jumlah tidak valid; PCS lepas harus kurang dari "+factor : "Isi "+actual+" PCS · Sisa "+(loadingQty(line)-actual)+" PCS");
+                    if (actual!=loadingQty(line)) checked.setChecked(false);
+                    updateSummary.run();
+                };
+                TextWatcher quantitiesWatcher=new TextWatcher(){
+                    public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                    public void onTextChanged(CharSequence s,int start,int before,int count){updateQuantity.run();}
+                    public void afterTextChanged(Editable s){}
+                };
+                cartons.addTextChangedListener(quantitiesWatcher);pieces.addTextChangedListener(quantitiesWatcher);
+                checked.setOnCheckedChangeListener((button,isChecked)->{
+                    if(isChecked && LoadingAllocation.pieces(LoadingAllocation.whole(value(cartons)),LoadingAllocation.whole(value(pieces)),factor)!=loadingQty(line)){
+                        checked.setChecked(false);toast("Lengkapi CT/PCS sesuai hasil checker sebelum mencentang.");return;
+                    }
+                    try{line.put("loading_verified",isChecked);}catch(Exception ignored){}
+                    updateSummary.run();
+                });
+                android.widget.Button fullButton=button("Isi Full",Color.WHITE,Color.rgb(106,68,210),Color.TRANSPARENT);
+                fullButton.setTextSize(12);fullButton.setContentDescription("Isi Full Sesuai Checker · "+label);
+                fullButton.setOnClickListener(v->{cartons.setText(String.valueOf(loadingQty(line)/factor));pieces.setText(String.valueOf(loadingQty(line)%factor));});
+                LinearLayout.LayoutParams fullLp=new LinearLayout.LayoutParams(dp(76),-2);fullLp.setMargins(dp(8),0,0,0);fullButton.setLayoutParams(fullLp);
+                fullButton.setEnabled(canAllocate);allocationHeading.addView(fullButton);allocationBody.addView(allocation);
+                updateQuantity.run();
+                searchText.append(' ').append(label).append(' ').append(ean);
             }
-            form.addView(small((i + 1) + ". " + fallback(first(scheduledItem, "Kode", "KodeBarang"), "-")
-                    + " — " + fallback(first(scheduledItem, "Nama", "NamaBarang", "product_name"), "-")
-                    + " (" + loadingQty(scheduledItem) + " PCS)"));
+            groupChecked.setOnCheckedChangeListener((button,isChecked)->{
+                if(synchronizing[0])return;
+                if(isChecked)for(int i=0;i<group.length();i++){
+                    JSONObject line=group.optJSONObject(i);
+                    if(LoadingAllocation.pieces(line.optInt("loaded_cartons",0),line.optInt("loaded_pieces",0),loadingPackingFactor(line))!=loadingQty(line)){
+                        synchronizing[0]=true;groupChecked.setChecked(false);synchronizing[0]=false;
+                        loadingExpandedGroups.add(expandedKey);updateExpansion.run();toast("Lengkapi CT/PCS seluruh nota sebelum mencentang grup.");return;
+                    }
+                }
+                synchronizing[0]=true;for(CheckBox cb:groupChecks)cb.setChecked(isChecked);synchronizing[0]=false;updateSummary.run();
+            });
+            updateSummary.run();
+            manifestCards.add(groupCard);
+            manifestSearch.add(searchText.toString().toLowerCase(java.util.Locale.ROOT));
+            form.addView(groupCard);
         }
-        if (scheduleItems.length() > limit) {
-            form.addView(small("+ " + (scheduleItems.length() - limit) + " item lainnya"));
-        }
+        searchItems.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String query = s.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                loadingItemSearch=s.toString();
+                for (int i = 0; i < manifestCards.size(); i++) manifestCards.get(i).setVisibility(
+                        manifestSearch.get(i).contains(query) ? View.VISIBLE : View.GONE);
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        String initialQuery=loadingItemSearch.trim().toLowerCase(Locale.ROOT);
+        for(int i=0;i<manifestCards.size();i++)manifestCards.get(i).setVisibility(manifestSearch.get(i).contains(initialQuery)?View.VISIBLE:View.GONE);
         boolean allLoading = true;
         for (int i = 0; i < scheduleItems.length(); i++) {
             JSONObject row = scheduleItems.optJSONObject(i);
             if (row == null || !"LOADING".equals(first(row, "loading_status"))) allLoading = false;
         }
         String loadingAction = allLoading ? "complete" : "start";
-        form.addView(primaryButton(allLoading ? "Selesaikan Loading" : "Mulai Loading", v -> submitLoading(scheduleItems, loadingAction)));
+        if(allLoading) form.addView(secondaryButton("Simpan Alokasi Sementara",v->submitLoading(scheduleItems,"save")));
+        form.addView(primaryButton(allLoading ? "Selesaikan Loading" : "Mulai Loading", v -> {
+            if ("complete".equals(loadingAction)) for (android.widget.CheckBox checked : verifiedItems) {
+                if (!checked.isChecked()) { toast("Periksa dan centang seluruh alokasi muatan, termasuk yang tersembunyi oleh pencarian."); return; }
+            }
+            submitLoading(scheduleItems, loadingAction);
+        }));
         form.addView(space(6));
         form.addView(secondaryButton("Kembali ke Loading", v -> loadLoadingList()));
         content.addView(form);
@@ -2486,6 +2917,7 @@ public class MainActivity extends Activity {
                 JSONObject payload = new JSONObject();
                 payload.put("items", items);
                 payload.put("action", action);
+                payload.put("verification_version", 1);
                 payload.put("id_armada", firstItem.optInt("ScheduledArmadaId"));
                 payload.put("id_driver", firstItem.optInt("ScheduledDriverId"));
                 payload.put("delivery_date", firstItem.optString("ScheduledDeliveryDate"));
@@ -2498,6 +2930,9 @@ public class MainActivity extends Activity {
 
                 JSONObject result = apiClient.processWmsLoading(payload);
                 uiHandler.post(() -> {
+                    if ("save".equals(action)) {
+                        toast("Alokasi dan checklist tersimpan. Loading belum selesai.");loadLoadingList();return;
+                    }
                     if ("start".equals(action)) {
                         toast("Loading dimulai. Muat seluruh barang, lalu pilih Selesaikan Loading.");
                         loadLoadingList();
@@ -2716,6 +3151,11 @@ public class MainActivity extends Activity {
     }
 
     private String configuredUomName(JSONObject row, int level, String fallbackValue) {
+        JSONArray units = row == null ? null : row.optJSONArray("uoms");
+        if (units != null) for (int i=0;i<units.length();i++) {
+            JSONObject unit=units.optJSONObject(i);
+            if (unit!=null && unit.optInt("level")==level) return unit.optString("nama", fallbackValue);
+        }
         String value = fallback(first(row,
                 "uom" + level + "_nama",
                 "uom_" + level + "_nama",
@@ -2726,6 +3166,11 @@ public class MainActivity extends Activity {
     }
 
     private int configuredUomFactor(JSONObject row, int level, int fallbackValue) {
+        JSONArray units = row == null ? null : row.optJSONArray("uoms");
+        if (units != null) for (int i=0;i<units.length();i++) {
+            JSONObject unit=units.optJSONObject(i);
+            if (unit!=null && unit.optInt("level")==level) return Math.max(1, unit.optInt("faktor_konversi", fallbackValue));
+        }
         return Math.max(1, parseOptionalInt(row, fallbackValue,
                 "uom" + level + "_factor",
                 "uom_" + level + "_factor",
@@ -2747,6 +3192,62 @@ public class MainActivity extends Activity {
                     + " (" + total + " " + primary + ")";
         }
         return total + " " + primary;
+    }
+
+    private String loadingCartonQtyText(int totalQty, JSONObject row) {
+        int carton = loadingPackingFactor(row);
+        String label = loadingPackingLabel(row);
+        if (carton > 1) {
+            return (totalQty / carton) + " " + label + " | " + (totalQty % carton)
+                    + " PCS (" + totalQty + " PCS)";
+        }
+        return totalQty + " " + configuredUomName(row,1,"PCS");
+    }
+
+    private int loadingPackingFactor(JSONObject row) {
+        int explicit = parseOptionalInt(row, 0, "packing_factor", "PerUnit", "per_unit");
+        if (explicit > 0) return explicit;
+        for (int level : configuredUomLevels(row)) {
+            String name=configuredUomName(row,level,"").trim().toLowerCase(Locale.ROOT);
+            if (name.matches("ct|ctn|carton|karton|crt|dus")) {
+                int carton=configuredUomFactor(row,level,0);
+                if (carton>1) return carton;
+            }
+        }
+        int factor = configuredUomFactor(row, 3, 0);
+        if (factor > 1) return factor;
+        factor = configuredUomFactor(row, 2, 0);
+        if (factor > 1) return factor;
+        return Math.max(1, parseOptionalInt(row, 1, "packing_factor", "PerUnit", "per_unit", "isiperkarton", "isiperbox"));
+    }
+
+    private String loadingPackingLabel(JSONObject row) {
+        int factor=loadingPackingFactor(row);
+        for (int level : configuredUomLevels(row)) {
+            String name=configuredUomName(row,level,"");
+            if (!name.isEmpty() && configuredUomFactor(row,level,0)==factor) return name;
+        }
+        return factor>1 ? "CT/unit" : "PCS";
+    }
+
+    private ArrayList<Integer> configuredUomLevels(JSONObject row) {
+        ArrayList<Integer> levels = new ArrayList<>();
+        JSONArray units = row == null ? null : row.optJSONArray("uoms");
+        if (units != null) for (int i=0;i<units.length();i++) {
+            JSONObject unit=units.optJSONObject(i);
+            int level=unit==null ? 0 : unit.optInt("level");
+            if (level>0 && !levels.contains(level)) levels.add(level);
+        }
+        if (units == null) { levels.add(1); levels.add(2); levels.add(3); }
+        return levels;
+    }
+
+    private int checkerRequiredQuantity(JSONObject row) {
+        int explicit = parseOptionalInt(row, -1, "checker_required_quantity");
+        if (explicit >= 0) return explicit;
+        int picked = parseOptionalInt(row, 0, "picked_quantity", "qty_picked", "qty");
+        int factor = loadingPackingFactor(row);
+        return factor > 1 ? picked % factor : picked;
     }
 
     private int transferStockPerUnit(JSONObject row) {
@@ -5041,7 +5542,7 @@ public class MainActivity extends Activity {
 
         Button searchButton = secondaryButton("Cari Rak", v -> loadChoices.run());
         pickerBody.addView(searchButton);
-        dialog[0] = new AlertDialog.Builder(this)
+        dialog[0] = dialogBuilder()
                 .setTitle("Pilih Rak Tetap / Lorong")
                 .setView(pickerBody)
                 .setNegativeButton("Batal", null)
@@ -5492,6 +5993,18 @@ public class MainActivity extends Activity {
         }
         content.addView(appearance);
 
+        LinearLayout scannerSettings = card();
+        scannerSettings.addView(sectionTitle("Scanner Kamera"));
+        CheckBox directCamera = new CheckBox(this);
+        directCamera.setText("Gunakan kamera WMS langsung");
+        directCamera.setTextColor(INK);
+        directCamera.setChecked(uiPrefs.getBoolean(KEY_NATIVE_SCANNER, false));
+        directCamera.setOnCheckedChangeListener((button, checked) ->
+                uiPrefs.edit().putBoolean(KEY_NATIVE_SCANNER, checked).apply());
+        scannerSettings.addView(directCamera);
+        scannerSettings.addView(body("Tanpa layanan Google. Jika pilihan ini mati, Google Scanner dicoba dahulu dan kamera WMS otomatis menjadi cadangan saat gagal."));
+        content.addView(scannerSettings);
+
         LinearLayout printer = card();
         printer.addView(dropdownHeader("Printer Bluetooth", settingsPrinterOpen, v -> {
             settingsPrinterOpen = !settingsPrinterOpen;
@@ -5879,6 +6392,12 @@ public class MainActivity extends Activity {
     }
 
     private void handleScanResult(String payload) {
+        if ("LOADING_SEARCH".equals(scanMode)) {
+            if ("loading_confirm".equals(currentScreen) && loadingSearchField != null && loadingSearchField.isAttachedToWindow()) {
+                loadingSearchField.setText(payload);loadingSearchField.clearFocus();
+            }
+            return;
+        }
         if ("PALLET".equals(scanMode)) {
             Pallet pallet = palletFromPickingQr(payload);
             if (pallet == null) {
@@ -6040,8 +6559,11 @@ public class MainActivity extends Activity {
     }
 
     private void startScanner(String mode) {
+        final int ticket = scannerSession.begin(currentScreen);
+        if (ticket == 0) return;
         scanMode = mode;
         String prompt = "Scan QR " + ("PALLET".equals(mode) ? "Pallet" : "Lokasi Rak");
+        if ("LOADING_SEARCH".equals(mode)) prompt = "Scan EAN / barcode untuk mencari muatan";
         if ("INVENTORY_BARCODE".equals(mode)) {
             prompt = "Scan QR/barcode barang atau QR rak";
         }
@@ -6087,33 +6609,75 @@ public class MainActivity extends Activity {
         if ("DROPPING_PALLET".equals(mode)) {
             prompt = "Scan QR pallet dropping gudang";
         }
-        GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(
-                        Barcode.FORMAT_QR_CODE,
-                        Barcode.FORMAT_CODE_128,
-                        Barcode.FORMAT_CODE_39,
-                        Barcode.FORMAT_CODE_93,
-                        Barcode.FORMAT_EAN_13,
-                        Barcode.FORMAT_EAN_8,
-                        Barcode.FORMAT_UPC_A,
-                        Barcode.FORMAT_UPC_E)
-                .enableAutoZoom()
-                .build();
-        GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
-        scanner.startScan()
-                .addOnSuccessListener(barcode -> {
-                    String payload = barcode == null ? "" : barcode.getRawValue();
-                    if (payload == null || payload.trim().isEmpty()) {
-                        toast("Hasil scan kosong");
-                        return;
-                    }
-                    handleScanResult(payload.trim());
-                })
-                .addOnCanceledListener(() -> toast("Scan dibatalkan"))
-                .addOnFailureListener(e -> {
-                    String message = e == null || e.getMessage() == null ? "coba lagi" : e.getMessage();
-                    toast("Scanner Google belum bisa dibuka: " + message);
-                });
+        final String scannerPrompt = prompt;
+        if (uiPrefs.getBoolean(KEY_NATIVE_SCANNER, false)) {
+            startNativeScanner(ticket, scannerPrompt);
+            return;
+        }
+        try {
+            GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(
+                            Barcode.FORMAT_QR_CODE,
+                            Barcode.FORMAT_CODE_128,
+                            Barcode.FORMAT_CODE_39,
+                            Barcode.FORMAT_CODE_93,
+                            Barcode.FORMAT_EAN_13,
+                            Barcode.FORMAT_EAN_8,
+                            Barcode.FORMAT_UPC_A,
+                            Barcode.FORMAT_UPC_E)
+                    .enableAutoZoom()
+                    .build();
+            GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
+            scanner.startScan()
+                    .addOnSuccessListener(barcode -> {
+                        boolean sameForm = scannerSession.matches(ticket, currentScreen);
+                        scannerSession.finish(ticket);
+                        if (isFinishing() || isDestroyed() || !sameForm) return;
+                        String payload = barcode == null ? "" : barcode.getRawValue();
+                        if (payload == null || payload.trim().isEmpty()) {
+                            toast("Hasil scan kosong");
+                            return;
+                        }
+                        handleScanResult(payload.trim());
+                    })
+                    .addOnCanceledListener(() -> {
+                        scannerSession.finish(ticket);
+                        if (!isFinishing() && !isDestroyed()) toast("Scan dibatalkan");
+                    })
+                    .addOnFailureListener(e -> useScannerFallback(ticket, scannerPrompt, e));
+        } catch (RuntimeException e) {
+            useScannerFallback(ticket, scannerPrompt, e);
+        }
+    }
+
+    private void useScannerFallback(int ticket, String prompt, Exception error) {
+        if (isFinishing() || isDestroyed() || !scannerSession.matches(ticket, currentScreen)) {
+            scannerSession.finish(ticket);
+            return;
+        }
+        android.util.Log.w("WmsScanner", "Google scanner failed; opening bundled camera", error);
+        uiPrefs.edit().putBoolean(KEY_NATIVE_SCANNER, true).apply();
+        toast("Google Scanner gagal. Beralih ke kamera WMS; izinkan akses kamera jika diminta.");
+        startNativeScanner(ticket, prompt);
+    }
+
+    private void startNativeScanner(int ticket, String prompt) {
+        if (isFinishing() || isDestroyed() || !scannerSession.matches(ticket, currentScreen)) {
+            scannerSession.finish(ticket);
+            return;
+        }
+        nativeScanTicket = ticket;
+        try {
+            startActivityForResult(new Intent(this, WmsScannerActivity.class)
+                    .putExtra(WmsScannerActivity.EXTRA_PROMPT, prompt)
+                    .putExtra(WmsScannerActivity.EXTRA_TICKET, ticket), REQ_WMS_SCANNER);
+        } catch (RuntimeException e) {
+            nativeScanTicket = 0;
+            scannerSession.finish(ticket);
+            dialogBuilder().setTitle("Kamera WMS belum bisa dibuka")
+                    .setMessage("Coba tutup dan buka kembali WMS. Jika tetap gagal, kirim pesan ini: " + e.getClass().getSimpleName())
+                    .setPositiveButton("OK", null).show();
+        }
     }
 
     private Pallet scanPalletOrReturn(String payload, Runnable fallbackScreen) {
@@ -7457,39 +8021,55 @@ public class MainActivity extends Activity {
         applySystemBars();
         LinearLayout root = vertical();
         root.setBackgroundColor(BG);
+        applyContentInsets(root);
+
+        root.addView(header(title, subtitle, showBack));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(false);
         content = vertical();
-        content.setPadding(dp(16), dp(14), dp(16), dp(118));
+        content.setPadding(dp(16), dp(4), dp(16), dp(24));
         scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        content.addView(header(title, subtitle, showBack));
-
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92));
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
         root.addView(bottomNav(activeTab), navLp);
         setContentView(root);
     }
 
     private LinearLayout header(String title, String subtitle, boolean showBack) {
         LinearLayout wrapper = vertical();
-        wrapper.setPadding(0, 0, 0, dp(12));
+        boolean loadingHeader="Checking & Pre-Loading".equals(title);
+        if(loadingHeader)wrapper.setBackgroundColor(PRIMARY_FILL);
+        wrapper.setPadding(dp(16), dp(12), dp(16), dp(14));
         LinearLayout row = horizontal();
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         if (showBack) {
-            TextView back = navIcon("<");
+            TextView back = navIcon("‹");
+            if(loadingHeader){back.setTextColor(Color.WHITE);back.setBackground(pressable(PRIMARY_FILL,colorWithAlpha(Color.WHITE,70),12));}
+            back.setContentDescription("Kembali ke beranda");
             back.setOnClickListener(v -> showDashboard());
-            LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-            backLp.setMargins(0, 0, dp(8), 0);
+            LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+            backLp.setMargins(0, 0, dp(12), 0);
             row.addView(back, backLp);
         }
 
         LinearLayout text = vertical();
-        text.addView(title(title, 22));
-        text.addView(small(subtitle));
+        TextView eyebrow = small("dashboard".equals(currentScreen) ? "OPERASIONAL GUDANG" : "BUDIMAS WMS");
+        eyebrow.setTextSize(10);
+        eyebrow.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        eyebrow.setLetterSpacing(0.12f);
+        eyebrow.setTextColor(loadingHeader?Color.rgb(221,234,255):BLUE);
+        text.addView(eyebrow);
+        text.addView(space(3));
+        TextView pageTitle=title(title,loadingHeader?20:23);if(loadingHeader)pageTitle.setTextColor(Color.WHITE);text.addView(pageTitle);
+        TextView description = small(subtitle);
+        description.setTextSize(12);
+        if(loadingHeader)description.setTextColor(Color.rgb(221,234,255));
+        text.addView(description);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         wrapper.addView(row);
         return wrapper;
@@ -7498,8 +8078,8 @@ public class MainActivity extends Activity {
     private LinearLayout bottomNav(String activeTab) {
         LinearLayout nav = horizontal();
         nav.setGravity(Gravity.CENTER);
-        nav.setPadding(dp(8), dp(8), dp(8), dp(10));
-        nav.setBackgroundColor(CARD);
+        nav.setPadding(dp(8), dp(6), dp(8), dp(6));
+        nav.setBackground(round(CARD, CARD_BORDER, 0));
         nav.addView(navItem("Home", "dashboard", activeTab, R.drawable.ic_home, v -> showDashboard()));
         nav.addView(navItem("Incoming", "receiving", activeTab, R.drawable.ic_box, v -> showApiIncoming()));
         nav.addView(navItem("Picking", "putaway", activeTab, R.drawable.ic_scan, v -> showApiPicking()));
@@ -7513,8 +8093,11 @@ public class MainActivity extends Activity {
         LinearLayout item = vertical();
         item.setGravity(Gravity.CENTER);
         item.setOnClickListener(listener);
+        item.setContentDescription(label);
+        item.setSelected(isActive);
         item.setPadding(dp(3), dp(4), dp(3), dp(3));
-        item.setBackground(isActive ? round(activeSoftFill(), activeSoftStroke(), 8) : null);
+        item.setBackground(pressable(isActive ? activeSoftFill() : CARD,
+                isActive ? activeSoftFill() : CARD, 14));
         item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         ImageView icon = new ImageView(this);
@@ -7527,12 +8110,13 @@ public class MainActivity extends Activity {
         TextView text = new TextView(this);
         text.setText(label);
         text.setGravity(Gravity.CENTER);
-        text.setTextSize(10);
+        text.setTextSize(11);
         text.setTypeface(Typeface.DEFAULT, isActive ? Typeface.BOLD : Typeface.NORMAL);
         text.setTextColor(isActive ? BLUE : MUTED);
         text.setSingleLine(true);
         text.setIncludeFontPadding(false);
-        item.addView(text, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        item.addView(text, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return item;
     }
 
@@ -7576,11 +8160,25 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout dashboardTileRow(View left, View right) {
+        if (getResources().getConfiguration().fontScale > 1.3f) {
+            LinearLayout row = vertical();
+            LinearLayout.LayoutParams fullWidth = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fullWidth.setMargins(0, 0, 0, dp(10));
+            row.addView(left, fullWidth);
+            row.addView(right, new LinearLayout.LayoutParams(fullWidth));
+            return row;
+        }
         LinearLayout row = horizontal();
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, dp(122), 1f);
-        leftLp.setMargins(0, dp(1), dp(6), dp(12));
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(122), 1f);
-        rightLp.setMargins(dp(6), dp(1), 0, dp(12));
+        row.setGravity(Gravity.TOP);
+        row.setBaselineAligned(false);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        row.setPadding(0, dp(2), 0, dp(2));
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        leftLp.setMargins(0, 0, dp(5), dp(10));
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rightLp.setMargins(dp(5), 0, 0, dp(10));
         row.addView(left, leftLp);
         row.addView(right, rightLp);
         return row;
@@ -7588,63 +8186,77 @@ public class MainActivity extends Activity {
 
     private LinearLayout dashboardTile(String label, String helper, int iconRes, int accent, View.OnClickListener listener) {
         LinearLayout tile = vertical();
-        tile.setPadding(dp(14), dp(14), dp(14), dp(12));
+        tile.setPadding(dp(14), dp(14), dp(14), dp(14));
         tile.setGravity(Gravity.CENTER_VERTICAL);
-        tile.setBackground(cardBackground(CARD, CARD_BORDER));
+        tile.setMinimumHeight(dp(104));
+        tile.setBackground(pressable(CARD, CARD_BORDER, 16));
         tile.setOnClickListener(listener);
+        tile.setContentDescription(label + ". " + helper);
 
+        LinearLayout top = horizontal();
         ImageView icon = new ImageView(this);
         icon.setImageResource(iconRes);
-        icon.setColorFilter(accent);
+        icon.setColorFilter(readableAccent(accent));
         GradientDrawable iconBg = round(colorWithAlpha(accent, 28), colorWithAlpha(accent, 60), 10);
         icon.setBackground(iconBg);
         icon.setPadding(dp(8), dp(8), dp(8), dp(8));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(42), dp(42));
-        iconLp.setMargins(0, 0, 0, dp(10));
-        tile.addView(icon, iconLp);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        iconLp.setMargins(0, 0, dp(8), 0);
+        top.addView(icon, iconLp);
 
         TextView title = title(label, 15);
         title.setTextColor(INK);
-        tile.addView(title);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tile.addView(top);
+        tile.addView(space(8));
 
         TextView sub = small(helper);
-        sub.setTextSize(11);
+        sub.setTextSize(12);
+        sub.setMaxLines(2);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
         tile.addView(sub);
         return tile;
     }
 
     private LinearLayout primaryActionPanel() {
-        LinearLayout panel = card();
-        panel.setPadding(dp(12), dp(12), dp(12), dp(12));
-        panel.addView(sectionTitle("01 · Penerimaan & Penempatan"));
-        panel.addView(sectionDivider());
-        panel.addView(dashboardListTile("Incoming", "Scan nota barang datang", R.drawable.ic_api, Color.rgb(111, 66, 193), v -> showApiIncoming()));
-        panel.addView(dashboardListTile("Transfer Rak", "Scan rak tujuan lalu pilih barang", R.drawable.ic_scan, GREEN, v -> showTransferStocks()));
+        LinearLayout panel = dashboardGroup("Penerimaan & penempatan");
+        panel.addView(dashboardTileRow(
+                dashboardTile("Incoming", "Scan nota barang datang", R.drawable.ic_box, BLUE, v -> showApiIncoming()),
+                dashboardTile("Transfer Rak", "Pindahkan barang antar rak", R.drawable.ic_scan, GREEN, v -> showTransferStocks())));
         panel.addView(dashboardListTile("Inventory", "Cek stok dan lokasi setelah penempatan", R.drawable.ic_warehouse, Color.rgb(220, 53, 69), v -> showInventory()));
         return panel;
     }
 
     private LinearLayout secondaryActionPanel() {
-        LinearLayout panel = card();
-        panel.setPadding(dp(12), dp(12), dp(12), dp(12));
-        panel.addView(sectionTitle("02 · Picking & Pengiriman"));
-        panel.addView(sectionDivider());
-        panel.addView(dashboardListTile("Picking", "Ambil barang dari rak tetap/lorong", R.drawable.ic_scan, Color.rgb(14, 116, 144), v -> showApiPicking()));
-        panel.addView(dashboardListTile("Checker", "Cek barang kecil hasil picking", R.drawable.ic_scan, GREEN, v -> showCheckerList()));
-        panel.addView(dashboardListTile("Loading", "Muat sesuai jadwal armada", R.drawable.ic_box, BLUE, v -> showLoadingList()));
-        panel.addView(dashboardListTile("Pengiriman", "Pantau manifest dan gagal kirim", R.drawable.ic_box, Color.rgb(111, 66, 193), v -> showDroppingTransfer()));
+        LinearLayout panel = dashboardGroup("Picking & pengiriman");
+        panel.addView(dashboardTileRow(
+                dashboardTile("Picking", "Ambil barang sesuai draf", R.drawable.ic_scan, BLUE, v -> showApiPicking()),
+                dashboardTile("Checker", "Periksa hasil picking", R.drawable.ic_checklist, GREEN, v -> showCheckerList())));
+        panel.addView(dashboardTileRow(
+                dashboardTile("Loading", "Muat sesuai jadwal armada", R.drawable.ic_truck, BLUE, v -> showLoadingList()),
+                dashboardTile("Pengiriman", "Pantau manifest pengiriman", R.drawable.ic_truck, Color.rgb(111, 66, 193), v -> showDroppingTransfer())));
         return panel;
     }
 
     private LinearLayout extraActionPanel() {
-        LinearLayout panel = card();
-        panel.setPadding(dp(12), dp(12), dp(12), dp(12));
-        panel.addView(sectionTitle("03 · Retur & Pengendalian"));
-        panel.addView(sectionDivider());
-        panel.addView(dashboardListTile("Retur", "Terima KPR ke antrean QC", R.drawable.ic_box, GREEN, v -> showWarehouseReturn()));
-        panel.addView(dashboardListTile("QC Karantina", "Pisahkan barang GOOD / BAD", R.drawable.ic_warehouse, Color.rgb(220, 53, 69), v -> showQuarantineQc()));
-        panel.addView(dashboardListTile("Stock Opname", "Hitung stok fisik", R.drawable.ic_warehouse, AMBER, v -> showStockOpname()));
-        panel.addView(dashboardListTile("Transaksi", "Riwayat proses WMS", R.drawable.ic_api, Color.rgb(82, 96, 255), v -> showTransactions()));
+        LinearLayout panel = dashboardGroup("Retur & pengendalian");
+        panel.addView(dashboardTileRow(
+                dashboardTile("Retur", "Terima barang retur", R.drawable.ic_box, GREEN, v -> showWarehouseReturn()),
+                dashboardTile("QC Karantina", "Periksa kondisi barang", R.drawable.ic_warehouse, Color.rgb(220, 53, 69), v -> showQuarantineQc())));
+        panel.addView(dashboardTileRow(
+                dashboardTile("Stock Opname", "Hitung stok fisik", R.drawable.ic_warehouse, AMBER, v -> showStockOpname()),
+                dashboardTile("Transaksi", "Riwayat aktivitas gudang", R.drawable.ic_api, BLUE, v -> showTransactions())));
+        return panel;
+    }
+
+    private LinearLayout dashboardGroup(String label) {
+        LinearLayout panel = vertical();
+        TextView heading = sectionTitle(label);
+        heading.setTextSize(16);
+        heading.setPadding(0, dp(8), 0, dp(6));
+        panel.addView(heading);
         return panel;
     }
 
@@ -7668,7 +8280,7 @@ public class MainActivity extends Activity {
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(iconRes);
-        icon.setColorFilter(accent);
+        icon.setColorFilter(readableAccent(accent));
         icon.setBackground(round(colorWithAlpha(accent, 28), colorWithAlpha(accent, 60), 10));
         icon.setPadding(dp(8), dp(8), dp(8), dp(8));
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
@@ -7734,9 +8346,10 @@ public class MainActivity extends Activity {
         LinearLayout tile = horizontal();
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setPadding(dp(12), dp(10), dp(12), dp(10));
-        tile.setBackground(round(SUBTLE, colorWithAlpha(accent, 62), 10));
+        tile.setBackground(pressable(CARD, CARD_BORDER, 16));
         tile.setOnClickListener(listener);
-        LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(76));
+        tile.setMinimumHeight(dp(72));
+        LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tileLp.setMargins(0, 0, 0, dp(10));
         tile.setLayoutParams(tileLp);
 
@@ -7755,13 +8368,13 @@ public class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(title);
         TextView sub = small(helper);
-        sub.setTextSize(11);
-        sub.setSingleLine(true);
+        sub.setTextSize(12);
+        sub.setMaxLines(2);
         sub.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(sub);
         tile.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView arrow = small(">");
+        TextView arrow = small("›");
         arrow.setTextSize(18);
         arrow.setTextColor(accent);
         arrow.setTypeface(Typeface.DEFAULT_BOLD);
@@ -7788,43 +8401,52 @@ public class MainActivity extends Activity {
 
     private LinearLayout dashboardUserCard() {
         LinearLayout userCard = userLoginCard();
+        GradientDrawable banner = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(29, 78, 216), Color.rgb(30, 64, 144)});
+        banner.setCornerRadius(dp(18));
+        userCard.setBackground(banner);
+        userCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout userTop = horizontal();
 
         TextView avatar = new TextView(this);
         avatar.setText(initials(fallback(authSession.getUserName(), "User")));
         avatar.setTextColor(Color.WHITE);
-        avatar.setTextSize(13);
+        avatar.setTextSize(15);
         avatar.setTypeface(Typeface.DEFAULT_BOLD);
         avatar.setGravity(Gravity.CENTER);
         avatar.setIncludeFontPadding(false);
-        avatar.setBackground(round(BLUE, BLUE, 100));
-        LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(36), dp(36));
-        avatarLp.setMargins(0, 0, dp(10), 0);
+        avatar.setBackground(round(Color.argb(38,255,255,255), Color.argb(55,255,255,255), 14));
+        LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        avatarLp.setMargins(0, 0, dp(12), 0);
         userTop.addView(avatar, avatarLp);
 
         LinearLayout identity = vertical();
         TextView userName = title(fallback(authSession.getUserName(), "User"), 15);
+        userName.setTextColor(Color.WHITE);
         userName.setSingleLine(true);
         userName.setEllipsize(TextUtils.TruncateAt.END);
         identity.addView(userName);
         TextView role = small(fallback(authSession.getRoleLabel(), "User Login"));
-        role.setTextSize(11);
+        role.setTextSize(12);
+        role.setTextColor(Color.rgb(219,234,254));
         role.setSingleLine(true);
         role.setEllipsize(TextUtils.TruncateAt.END);
         identity.addView(role);
         userTop.addView(identity, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        userTop.addView(compactAction("Logout", v -> {
+        TextView logout = compactAction("Logout", v -> {
             authSession.clear();
             showLogin();
-        }));
+        });
+        logout.setTextColor(Color.WHITE);
+        logout.setBackground(pressable(Color.argb(25,255,255,255), Color.argb(50,255,255,255), 10));
+        userTop.addView(logout);
         userCard.addView(userTop);
 
-        LinearLayout userInfo = horizontal();
-        userInfo.setPadding(0, dp(8), 0, 0);
-        userInfo.addView(userInfoChip(fallback(authSession.getBranchName(), "Cabang -"), GREEN));
-        userInfo.addView(userInfoChip("API aktif", BLUE));
-        userCard.addView(userInfo);
+        role.setText(fallback(authSession.getRoleLabel(), "User Login") + " · "
+                + fallback(authSession.getBranchName(), "Cabang -"));
+        role.setSingleLine(false);
+        role.setMaxLines(2);
         return userCard;
     }
 
@@ -8303,16 +8925,24 @@ public class MainActivity extends Activity {
 
     private TextView dropdownHeader(String text, boolean open, View.OnClickListener listener) {
         TextView header = new TextView(this);
-        header.setText((open ? "v  " : ">  ") + text);
-        header.setTextSize(17);
+        header.setText(text);
+        header.setTextSize(15);
+        header.setContentDescription((open ? "Tutup " : "Buka ") + text);
         header.setTextColor(INK);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setSingleLine(true);
-        header.setPadding(dp(14), 0, dp(14), 0);
-        header.setBackground(round(SUBTLE, SUBTLE_BORDER, 12));
+        header.setSingleLine(false);
+        header.setMaxLines(2);
+        header.setEllipsize(TextUtils.TruncateAt.END);
+        header.setMinHeight(dp(52));
+        header.setPadding(dp(14), dp(12), dp(14), dp(12));
+        header.setBackground(pressable(SUBTLE, SUBTLE_BORDER, 12));
+        Drawable indicator = getDrawable(R.drawable.ic_expand_more).mutate();
+        indicator.setTint(MUTED);
+        header.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, indicator, null);
+        header.setCompoundDrawablePadding(dp(8));
         header.setOnClickListener(listener);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(8), 0, dp(8));
         header.setLayoutParams(lp);
         return header;
@@ -8327,9 +8957,10 @@ public class MainActivity extends Activity {
         field.setGravity(Gravity.CENTER_VERTICAL);
         field.setSingleLine(true);
         field.setEllipsize(TextUtils.TruncateAt.END);
-        field.setPadding(dp(14), 0, dp(14), 0);
-        field.setBackground(round(inputFill(), CARD_BORDER, 10));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        field.setPadding(dp(14), dp(12), dp(14), dp(12));
+        field.setBackground(pressable(inputFill(), CARD_BORDER, 12));
+        field.setMinHeight(dp(52));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(6), 0, dp(6));
         field.setLayoutParams(lp);
         return field;
@@ -8377,7 +9008,8 @@ public class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
             @Override public void afterTextChanged(Editable s) { }
         });
-        dialog[0] = new AlertDialog.Builder(this)
+        pickerBody.setBackgroundColor(CARD);
+        dialog[0] = dialogBuilder()
                 .setTitle(title)
                 .setView(pickerBody)
                 .setNegativeButton("Batal", null)
@@ -8437,7 +9069,8 @@ public class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
             @Override public void afterTextChanged(Editable s) { }
         });
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        pickerBody.setBackgroundColor(CARD);
+        AlertDialog dialog = dialogBuilder()
                 .setTitle(title)
                 .setView(pickerBody)
                 .setNegativeButton("Batal", null)
@@ -8511,19 +9144,24 @@ public class MainActivity extends Activity {
         editText.setHint(hint);
         editText.setSingleLine(true);
         editText.setInputType(inputType);
-        editText.setTextSize(17);
+        editText.setTextSize(16);
         editText.setTextColor(INK);
         editText.setHintTextColor(MUTED);
-        editText.setPadding(dp(14), 0, dp(14), 0);
-        editText.setBackground(round(inputFill(), CARD_BORDER, 10));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        editText.setPadding(dp(14), dp(12), dp(14), dp(12));
+        editText.setMinHeight(dp(52));
+        editText.setIncludeFontPadding(false);
+        StateListDrawable fieldStates = new StateListDrawable();
+        fieldStates.addState(new int[]{android.R.attr.state_focused}, round(inputFill(), BLUE, 12));
+        fieldStates.addState(new int[]{}, round(inputFill(), CARD_BORDER, 12));
+        editText.setBackground(fieldStates);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(6), 0, dp(6));
         editText.setLayoutParams(lp);
         return editText;
     }
 
     private Button primaryButton(String text, View.OnClickListener listener) {
-        Button button = button(text, Color.WHITE, BLUE, BLUE);
+        Button button = button(text, Color.WHITE, PRIMARY_FILL, PRIMARY_FILL);
         button.setOnClickListener(listener);
         return button;
     }
@@ -8558,9 +9196,9 @@ public class MainActivity extends Activity {
         action.setIncludeFontPadding(false);
         action.setSingleLine(true);
         action.setPadding(dp(12), 0, dp(12), 0);
-        action.setBackground(round(SUBTLE, SUBTLE_BORDER, 8));
+        action.setBackground(pressable(SUBTLE, SUBTLE_BORDER, 10));
         action.setOnClickListener(listener);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         lp.setMargins(dp(10), 0, 0, 0);
         action.setLayoutParams(lp);
         return action;
@@ -8613,7 +9251,7 @@ public class MainActivity extends Activity {
         chip.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
         chip.setTextColor(active ? Color.WHITE : BLUE);
         chip.setPadding(dp(8), 0, dp(8), 0);
-        chip.setBackground(round(active ? BLUE : SUBTLE, active ? BLUE : SUBTLE_BORDER, 8));
+        chip.setBackground(pressable(active ? PRIMARY_FILL : SUBTLE, active ? PRIMARY_FILL : SUBTLE_BORDER, 12));
         chip.setOnClickListener(listener);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
         lp.setMargins(0, 0, dp(8), 0);
@@ -8639,7 +9277,7 @@ public class MainActivity extends Activity {
     private void styleSettingChip(TextView chip, boolean active) {
         chip.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
         chip.setTextColor(active ? Color.WHITE : BLUE);
-        chip.setBackground(round(active ? BLUE : SUBTLE, active ? BLUE : SUBTLE_BORDER, 8));
+        chip.setBackground(pressable(active ? PRIMARY_FILL : SUBTLE, active ? PRIMARY_FILL : SUBTLE_BORDER, 12));
     }
 
     private Button button(String text, int textColor, int bgColor, int strokeColor) {
@@ -8647,20 +9285,24 @@ public class MainActivity extends Activity {
         normalizeButtonChrome(button);
         button.setAllCaps(false);
         button.setText(text);
-        button.setTextColor(textColor);
-        button.setTextSize(16);
+        button.setTextColor(new ColorStateList(new int[][]{
+                {-android.R.attr.state_enabled}, {}}, new int[]{MUTED, textColor}));
+        button.setTextSize(15);
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setGravity(Gravity.CENTER);
         button.setIncludeFontPadding(false);
         button.setSingleLine(false);
         button.setMinLines(1);
         button.setMaxLines(2);
-        button.setMinHeight(dp(56));
-        button.setMinimumHeight(dp(56));
+        button.setMinHeight(dp(52));
+        button.setMinimumHeight(dp(52));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setPadding(dp(12), dp(10), dp(12), dp(10));
-        button.setBackground(round(bgColor, strokeColor, 8));
+        StateListDrawable buttonStates = new StateListDrawable();
+        buttonStates.addState(new int[]{-android.R.attr.state_enabled}, round(mutedFill(), CARD_BORDER, 12));
+        buttonStates.addState(new int[]{}, pressable(bgColor, strokeColor, 12));
+        button.setBackground(buttonStates);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(7), 0, dp(7));
         button.setLayoutParams(lp);
@@ -8683,11 +9325,11 @@ public class MainActivity extends Activity {
         TextView badge = new TextView(this);
         badge.setText(text);
         badge.setTextSize(13);
-        badge.setTextColor(color);
+        badge.setTextColor(readableAccent(color));
         badge.setTypeface(Typeface.DEFAULT_BOLD);
         badge.setGravity(Gravity.CENTER);
         badge.setPadding(dp(8), dp(5), dp(8), dp(5));
-        badge.setBackground(round(CARD, color, 99));
+        badge.setBackground(round(colorWithAlpha(color, isDarkMode() ? 28 : 14), Color.TRANSPARENT, 8));
         return badge;
     }
 
@@ -8713,15 +9355,16 @@ public class MainActivity extends Activity {
         view.setText(text);
         view.setTextSize(sp);
         view.setTextColor(INK);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setIncludeFontPadding(true);
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        view.setIncludeFontPadding(false);
+        view.setLetterSpacing(-0.015f);
         return view;
     }
 
     private TextView sectionTitle(String text) {
-        TextView view = title(text, 19);
+        TextView view = title(text, 18);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, dp(6));
+        lp.setMargins(0, 0, 0, dp(10));
         view.setLayoutParams(lp);
         return view;
     }
@@ -8738,18 +9381,20 @@ public class MainActivity extends Activity {
     private TextView body(String text) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextSize(16);
+        view.setTextSize(15);
         view.setTextColor(MUTED);
         view.setLineSpacing(0, 1.15f);
+        view.setIncludeFontPadding(false);
         return view;
     }
 
     private TextView small(String text) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextSize(14);
+        view.setTextSize(13);
         view.setTextColor(MUTED);
         view.setLineSpacing(0, 1.1f);
+        view.setIncludeFontPadding(false);
         return view;
     }
 
@@ -8760,7 +9405,7 @@ public class MainActivity extends Activity {
         view.setTextColor(INK);
         view.setTypeface(Typeface.DEFAULT_BOLD);
         view.setGravity(Gravity.CENTER);
-        view.setBackground(round(CARD, CARD_BORDER, 8));
+        view.setBackground(pressable(CARD, CARD_BORDER, 14));
         return view;
     }
 
@@ -8784,7 +9429,42 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable cardBackground(int color, int strokeColor) {
-        return round(color, strokeColor, 8);
+        return round(color, strokeColor, 16);
+    }
+
+    private Drawable pressable(int fill, int stroke, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(colorWithAlpha(BLUE, 30)),
+                round(fill, stroke, radius), round(Color.WHITE, Color.WHITE, radius));
+    }
+
+    private AlertDialog.Builder dialogBuilder() {
+        return new AlertDialog.Builder(this,
+                isDarkMode() ? R.style.WmsDialogDark : R.style.WmsDialogLight);
+    }
+
+    private int readableAccent(int color) {
+        if (ColorUtils.calculateContrast(color, CARD) >= 4.5) return color;
+        int target = isDarkMode() ? Color.WHITE : Color.BLACK;
+        for (int percent = 10; percent <= 100; percent += 10) {
+            int adjusted = ColorUtils.blendARGB(color, target, percent / 100f);
+            if (ColorUtils.calculateContrast(adjusted, CARD) >= 4.5) return adjusted;
+        }
+        return target;
+    }
+
+    private void applyContentInsets(View root) {
+        // Android 15+ places target-35 windows behind system bars. Keep every
+        // page and the keyboard clear of controls, without changing navigation.
+        if (Build.VERSION.SDK_INT < 35) return;
+        int left = root.getPaddingLeft(), top = root.getPaddingTop();
+        int right = root.getPaddingRight(), bottom = root.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets occupied = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            view.setPadding(left + occupied.left, top + occupied.top,
+                    right + occupied.right, bottom + occupied.bottom);
+            return insets;
+        });
     }
 
     private GradientDrawable successBackground() {
@@ -8942,27 +9622,27 @@ public class MainActivity extends Activity {
 
     private void applyThemeColors() {
         if (isDarkMode()) {
-            BLUE = Color.rgb(96, 165, 250);
-            INK = Color.rgb(229, 237, 248);
-            MUTED = Color.rgb(156, 170, 192);
-            BG = Color.rgb(10, 15, 25);
-            CARD = Color.rgb(17, 24, 39);
-            CARD_BORDER = Color.rgb(51, 65, 85);
-            SUBTLE = Color.rgb(20, 39, 67);
-            SUBTLE_BORDER = Color.rgb(50, 91, 142);
-            ROW_BORDER = Color.rgb(45, 55, 72);
+            BLUE = Color.rgb(147, 180, 247);
+            INK = Color.rgb(237, 242, 250);
+            MUTED = Color.rgb(170, 184, 205);
+            BG = Color.rgb(12, 19, 32);
+            CARD = Color.rgb(22, 32, 49);
+            CARD_BORDER = Color.rgb(47, 62, 83);
+            SUBTLE = Color.rgb(30, 43, 65);
+            SUBTLE_BORDER = Color.rgb(61, 83, 116);
+            ROW_BORDER = Color.rgb(43, 57, 78);
             GREEN = Color.rgb(74, 222, 128);
             AMBER = Color.rgb(251, 191, 36);
             return;
         }
-        BLUE = Color.rgb(11, 94, 215);
-        INK = Color.rgb(16, 42, 86);
-        MUTED = Color.rgb(93, 107, 128);
-        BG = Color.rgb(244, 247, 251);
+        BLUE = PRIMARY_FILL;
+        INK = Color.rgb(20, 32, 52);
+        MUTED = Color.rgb(79, 96, 119);
+        BG = Color.rgb(245, 247, 251);
         CARD = Color.WHITE;
-        CARD_BORDER = Color.rgb(220, 228, 240);
-        SUBTLE = Color.rgb(244, 248, 255);
-        SUBTLE_BORDER = Color.rgb(198, 217, 250);
+        CARD_BORDER = Color.rgb(225, 232, 242);
+        SUBTLE = Color.rgb(241, 245, 252);
+        SUBTLE_BORDER = Color.rgb(209, 223, 245);
         ROW_BORDER = Color.rgb(234, 239, 247);
         GREEN = Color.rgb(25, 135, 84);
         AMBER = Color.rgb(176, 120, 0);

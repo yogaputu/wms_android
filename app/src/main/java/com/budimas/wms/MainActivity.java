@@ -3256,8 +3256,9 @@ public class MainActivity extends Activity {
     }
 
     private int incomingPerUnit(JSONObject row) {
-        return configuredUomFactor(row, 2, Math.max(1, parseOptionalInt(row, 1,
-                "PerUnit", "per_unit", "IsiKarton", "isi_per_karton", "isiperkarton", "isiperbox")));
+        // Incoming CT is the same carton definition as checker/loading, not
+        // necessarily UOM level 2 (which can be BOX, e.g. 8 vs CTN 80 PCS).
+        return loadingPackingFactor(row);
     }
 
     private int incomingTotalQty(JSONObject row) {
@@ -3271,7 +3272,7 @@ public class MainActivity extends Activity {
     }
 
     private String incomingQtyText(JSONObject row) {
-        return configuredQtyText(incomingTotalQty(row), row);
+        return loadingCartonQtyText(incomingTotalQty(row), row);
     }
 
     private int transferStockQtyCt(JSONObject row) {

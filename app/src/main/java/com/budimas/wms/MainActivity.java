@@ -1078,7 +1078,7 @@ public class MainActivity extends Activity {
             stockLine += " | Saldo rak Tetap/Lorong: " + availableQty + " PCS";
         }
         wrapper.addView(small(stockLine));
-        if (row.has("stok_ready")) wrapper.addView(small("Stok Ready Gudang: " + first(row, "stok_ready") + " PCS"));
+        if (row.has("stok_efektif") || row.has("stok_ready")) wrapper.addView(small("Stok Efektif Gudang: " + first(row, "stok_efektif", "stok_ready") + " PCS"));
         if (ready && suggestedScanQty > 0 && suggestedScanQty < remainingQty) {
             wrapper.addView(small("Rak ini akan dipindai " + suggestedScanQty
                     + " PCS dahulu; lanjutkan dari rak berikutnya setelah memuat ulang draft."));
@@ -7384,6 +7384,15 @@ public class MainActivity extends Activity {
         card.setBackground(dangerBackground());
         card.addView(sectionTitle("Gagal"));
         card.addView(body(operatorErrorMessage(error, fallbackMessage)));
+        if (error instanceof BudimasApiClient.ApiException
+                && ((BudimasApiClient.ApiException) error).statusCode == 401) {
+            card.addView(primaryButton("Masuk Ulang", v -> {
+                authSession.clear();
+                showLogin();
+            }));
+            content.addView(card);
+            return;
+        }
         card.addView(primaryButton("Coba Lagi", v -> retry.run()));
         content.addView(card);
     }

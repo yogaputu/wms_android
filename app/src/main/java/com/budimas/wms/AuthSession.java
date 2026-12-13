@@ -71,6 +71,19 @@ public class AuthSession {
         return prefs.getString(KEY_TOKEN, "");
     }
 
+    public boolean hasPermission(String permission) {
+        try {
+            JSONArray values = new JSONArray(prefs.getString(KEY_PERMISSIONS_JSON, "[]"));
+            for (int i = 0; i < values.length(); i++) {
+                String value = values.optString(i);
+                if ("*".equals(value) || permission.equals(value)) return true;
+            }
+        } catch (org.json.JSONException ignored) {
+            return false;
+        }
+        return false;
+    }
+
     public String getUserName() {
         JSONObject user = getUser();
         return firstString(user, "nama", "nama_user", "username", "email", "user_email");

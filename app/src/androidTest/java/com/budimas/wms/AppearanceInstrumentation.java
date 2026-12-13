@@ -67,7 +67,7 @@ public class AppearanceInstrumentation extends Instrumentation {
                 screenshot("ui-dashboard-bottom-"+suffix);
                 onUi(() -> {
                     Rect titleRect=new Rect();
-                    check(text("Budimas WMS").getGlobalVisibleRect(titleRect),"Header stays visible while scrolling");
+                    check(text("BUDIMAS WMS").getGlobalVisibleRect(titleRect),"Header stays visible while scrolling");
                     call("showApiPicking");
                     check(text("Scan QR Draf Kiriman").isEnabled(),"Picking scan action preserved");
                     check(ColorUtils.calculateContrast(text("Scan QR Draf Kiriman").getCurrentTextColor(),0xff2563eb)>=4.5,"Primary action contrast");
@@ -128,6 +128,28 @@ public class AppearanceInstrumentation extends Instrumentation {
                 });
                 onUi(() -> call("showSettings"));
                 screenshot("ui-settings-"+suffix);
+                onUi(() -> {
+                    // The Settings entry is a clickable card, not a text button.
+                    ((View) text("Notifikasi").getParent().getParent()).performClick();
+                    check(hasText("Pengaturan Notifikasi"), "Notification settings use a screen");
+                    check(findView("Kembali") instanceof android.widget.ImageButton, "Settings has a back icon");
+                });
+                screenshot("ui-notification-settings-"+suffix);
+                onUi(() -> {
+                    findView("Kembali").performClick();
+                    check(hasText("Scanner Kamera"), "Back returns to Settings");
+                    call("showDashboard");
+                });
+                onUi(() -> {
+                    View bell = findView("Notifikasi");
+                    View logout = findView("Keluar");
+                    check(bell instanceof android.widget.ImageButton && logout instanceof android.widget.ImageButton
+                            && bell.getLeft() < logout.getLeft(), "Bell is to the left of the logout icon");
+                    bell.performClick();
+                });
+                awaitPrefix("Penerimaan siap");
+                onUi(() -> check(!hasText("Pemberitahuan perangkat"), "Inbox is separate from settings"));
+                screenshot("ui-inbox-"+suffix);
             }
             onUi(() -> { theme("Terang"); call("showDashboard"); });
             result.putString("stream","PASS: "+checks+" appearance checks; screenshots saved for light/dark login, dashboard, picking, incoming, loading and settings. No network or transaction actions.\n");
@@ -155,6 +177,15 @@ public class AppearanceInstrumentation extends Instrumentation {
     private List<View> views() {List<View> all=new ArrayList<>();for(View root:WindowInspector.getGlobalWindowViews())append(root,all);return all;}
     private void append(View view,List<View> all) {all.add(view);if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)append(group.getChildAt(i),all);}}
     private TextView text(String label) {for(View view:views())if(view instanceof TextView && ((TextView)view).getText().toString().equals(label))return (TextView)view;throw new AssertionError("Missing text "+label);}
+    private boolean hasText(String label) {
+        return views().stream().anyMatch(view -> view instanceof TextView
+                && label.contentEquals(((TextView) view).getText()));
+    }
+    private View findView(String label) {
+        return views().stream().filter(view -> label.contentEquals(
+                view.getContentDescription() == null ? "" : view.getContentDescription()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing action " + label));
+    }
     private ScrollView findScroll() {for(View view:views())if(view instanceof ScrollView)return (ScrollView)view;throw new AssertionError("Missing scroll view");}
     private EditText inputDescription(String prefix) {for(View view:views())if(view instanceof EditText && view.getContentDescription()!=null && view.getContentDescription().toString().startsWith(prefix))return (EditText)view;throw new AssertionError(prefix);}
     private EditText inputHint(String prefix) {for(View view:views())if(view instanceof EditText && ((EditText)view).getHint()!=null && ((EditText)view).getHint().toString().startsWith(prefix))return (EditText)view;throw new AssertionError(prefix);}
@@ -168,6 +199,10 @@ public class AppearanceInstrumentation extends Instrumentation {
     private static class FakeApi extends BudimasApiClient {
         volatile JSONObject checker;
         FakeApi(AuthSession auth){super(auth);}
+        @Override public JSONArray getNotifications() throws Exception {
+            return new JSONArray().put(new JSONObject().put("title", "Penerimaan siap")
+                    .put("message", "Periksa dokumen penerimaan gudang."));
+        }
         @Override public JSONObject getIncomingPlacementOptions(boolean pallet,String branch,String search) throws Exception {
             JSONObject row=pallet ? new JSONObject().put("kode_pallet","PLT-5-00068").put("used_qty_pcs",980)
                 : new JSONObject().put("kode_rak","G99R01L01K01N01");

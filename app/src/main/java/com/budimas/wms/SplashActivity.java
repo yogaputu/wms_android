@@ -49,11 +49,11 @@ public class SplashActivity extends Activity {
         root.setPadding(screenPadding, screenPadding, screenPadding, screenPadding);
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.budimas_logo_full);
+        logo.setImageResource(R.drawable.budimas_logo_mark_white);
         logo.setAdjustViewBounds(true);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int logoWidth = Math.min(dp(300), getResources().getDisplayMetrics().widthPixels - dp(40));
-        int logoHeight = Math.round(logoWidth * (187f / 280f));
+        int logoHeight = Math.round(logoWidth * (382f / 512f));
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(logoWidth, logoHeight);
         root.addView(logo, logoParams);
 

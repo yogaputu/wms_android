@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 
 public class QrUtils {
     private static final Pattern PALLET_PATTERN = Pattern.compile("PLT-\\d{6,}", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LOCATION_PATTERN = Pattern.compile("([A-Z]-\\d{2}-\\d{2}|G\\d+R\\d+L\\d+K\\d+N\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOCATION_PATTERN = Pattern.compile("([A-Z]-\\d{2}-\\d{2}|G\\d+[RL]\\d+L\\d+K\\d+N\\d+)", Pattern.CASE_INSENSITIVE);
 
     private QrUtils() {
     }

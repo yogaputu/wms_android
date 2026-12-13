@@ -76,6 +76,16 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {
+    private final android.os.Handler pushHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable pushRefresh = new Runnable() { @Override public void run() { PushRegistration.foreground(MainActivity.this); pushHandler.postDelayed(this,15000); } };
+    @Override protected void onResume() {
+        super.onResume();
+        if ("notification-settings".equals(currentScreen)) showNotificationSettings();
+        pushHandler.removeCallbacks(pushRefresh);
+        pushHandler.post(pushRefresh);
+    }
+    @Override protected void onPause() { pushHandler.removeCallbacks(pushRefresh); super.onPause(); }
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); }
     private static final int REQ_ENABLE_BLUETOOTH = 701;
     private static final int REQ_BLUETOOTH_PERMISSIONS = 702;
     private static final int REQ_WMS_SCANNER = 704;
@@ -99,7 +109,7 @@ public class MainActivity extends Activity {
     private int GREEN = Color.rgb(25, 135, 84);
     private int AMBER = Color.rgb(176, 120, 0);
     private static final int PRIMARY_FILL = Color.rgb(37, 99, 235);
-    private static final Pattern WMS_RACK_PATTERN = Pattern.compile("G\\d+R\\d+L\\d+K\\d+N\\d+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WMS_RACK_PATTERN = Pattern.compile("G\\d+[RL]\\d+L\\d+K\\d+N\\d+", Pattern.CASE_INSENSITIVE);
     private static final Pattern WMS_PRODUCT_PATTERN = Pattern.compile("[A-Z0-9][A-Z0-9._-]{3,}", Pattern.CASE_INSENSITIVE);
     private static final Pattern WMS_MANIFEST_PATTERN = Pattern.compile("\\b(?:MNF|RETUR)-[A-Z0-9-]+\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WMS_RETURN_PATTERN = Pattern.compile("\\bKPR/[A-Z0-9._-]+/[A-Z0-9._-]+\\b", Pattern.CASE_INSENSITIVE);
@@ -143,6 +153,7 @@ public class MainActivity extends Activity {
     // selected from the branch-scoped search picker for the current item.
     private int quarantineRackContextId = 0;
     private String quarantineTargetRack = "";
+    private final List<QcPalletAllocation> quarantinePalletAllocations = new ArrayList<>();
     private String warehouseReturnReference = "";
     private String stageTwoQuery = "";
     private String transferQuery = "";
@@ -223,6 +234,10 @@ public class MainActivity extends Activity {
             super.onBackPressed();
             return;
         }
+        if ("notification-settings".equals(currentScreen)) {
+            showSettings();
+            return;
+        }
         if (!"dashboard".equals(currentScreen)) {
             showDashboard();
             return;
@@ -261,6 +276,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PushRegistration.PERMISSION_REQUEST) {
+            PushRegistration.refresh(this);
+            if ("notification-settings".equals(currentScreen)) showNotificationSettings();
+            return;
+        }
         if (requestCode != REQ_BLUETOOTH_PERMISSIONS) {
             return;
         }
@@ -308,7 +328,7 @@ public class MainActivity extends Activity {
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(round(Color.WHITE, Color.WHITE, 14));
         logo.setPadding(dp(10), dp(6), dp(10), dp(6));
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(176), dp(72));
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(192), dp(132));
         logoLp.setMargins(0, 0, 0, dp(16));
         wrapper.addView(logo, logoLp);
         TextView brand = title("Budimas WMS", 28);
@@ -422,10 +442,9 @@ public class MainActivity extends Activity {
 
     private void showDashboard() {
         currentScreen = "dashboard";
-        setShell("Budimas WMS", "Scan gudang, incoming, transfer, picking", "dashboard", false);
+        setShell("Beranda", "", "dashboard", false);
 
         content.addView(dashboardUserCard());
-
         content.addView(primaryActionPanel());
         content.addView(secondaryActionPanel());
         content.addView(extraActionPanel());
@@ -678,6 +697,10 @@ public class MainActivity extends Activity {
         top.addView(badge(processed ? "OK" : "Belum", processed ? GREEN : AMBER));
         wrapper.addView(top);
         wrapper.addView(small(incomingQtyText(row)));
+        String palletCount = first(row, "IsiPalet");
+        if (!palletCount.isEmpty()) {
+            wrapper.addView(small("Pallet: " + palletCount));
+        }
         String titipanRack = first(row, "KodeRakTitipan", "kode_rak_titipan", "kode_rak_asal");
         if (!titipanRack.isEmpty()) {
             wrapper.addView(small("Titipan: " + titipanRack));
@@ -693,7 +716,7 @@ public class MainActivity extends Activity {
             wrapper.addView(small("Zona otomatis: " + labelZona + " · Gedung G" + fallback(gudang, "1")));
         }
         if (!processed) {
-            wrapper.addView(tinyButton("Pilih Pallet & Rak", v -> showIncomingPlacementForm(row, nota)));
+            wrapper.addView(tinyButton(row.optBoolean("auto_pallet_required") ? "Pilih Rak Titipan" : "Pilih Pallet & Rak", v -> showIncomingPlacementForm(row, nota)));
         }
         return wrapper;
     }
@@ -704,9 +727,11 @@ public class MainActivity extends Activity {
         int remaining = Math.max(0, parseOptionalInt(row, incomingTotalQty(row), "remaining_qty_pcs"));
         if (!row.has("remaining_qty_pcs")) remaining = Math.max(0, incomingTotalQty(row) - row.optInt("processed_qty", 0));
         final int maximum = remaining;
+        boolean automatic = row.optBoolean("auto_pallet_required");
         LinearLayout form = card();
         form.addView(sectionTitle(fallback(first(row, "NamaBarang", "nama_barang"), "Incoming")));
-        form.addView(body("Pilih pallet fisik dan rak Titipan. Quantity maksimal " + maximum + " PCS sesuai sisa penerimaan."));
+        form.addView(body((automatic ? "Pilih rak Titipan. Jumlah pallet mengikuti Master Stok dan slot kosong dipakai kembali."
+                : "Pilih pallet fisik dan rak Titipan.") + " Sisa penerimaan " + maximum + " PCS."));
         final String[] pallet = {""};
         final String[] rack = {first(row, "KodeRakTitipan", "kode_rak_titipan")};
         String branch = first(row, "id_cabang", "cabang_id");
@@ -721,7 +746,7 @@ public class MainActivity extends Activity {
             rack[0] = first(selected, "kode_rak");
             rackField.setText("Rak Titipan: " + rack[0] + "   Ubah");
         }));
-        form.addView(palletField);
+        if (!automatic) form.addView(palletField);
         form.addView(rackField);
         form.addView(small("Batch"));
         EditText batch = input(first(row, "batch", "Batch", "batch_number"), "Batch penerimaan", InputType.TYPE_CLASS_TEXT);
@@ -737,7 +762,10 @@ public class MainActivity extends Activity {
             try { qty = Integer.parseInt(value(quantity)); }
             catch (NumberFormatException e) { toast("Quantity harus berupa angka PCS."); return; }
             if (qty <= 0 || qty > maximum) { toast("Quantity harus 1 sampai " + maximum + " PCS."); return; }
-            if (pallet[0].isEmpty() || rack[0].isEmpty()) { toast("Pilih pallet dan rak Titipan terlebih dahulu."); return; }
+            if (rack[0].isEmpty() || (!automatic && pallet[0].isEmpty())) {
+                toast(automatic ? "Pilih rak Titipan terlebih dahulu." : "Pilih pallet dan rak Titipan terlebih dahulu.");
+                return;
+            }
             String expired = value(expiry);
             if (!expired.isEmpty()) {
                 try {
@@ -751,7 +779,8 @@ public class MainActivity extends Activity {
                 edited.put("QtyCT", qty / perUnit);
                 edited.put("QtyPC", qty % perUnit);
                 edited.put("qty_pcs", qty);
-                edited.put("kode_pallet", pallet[0]);
+                edited.put("auto_pallet", automatic);
+                if (!automatic) edited.put("kode_pallet", pallet[0]);
                 edited.put("kode_rak", rack[0]);
                 for (String alias : new String[]{"batch", "Batch", "batch_number", "expired", "Expired", "expired_date", "expiry_date", "ExpiredDate"}) edited.remove(alias);
                 edited.put("batch", value(batch));
@@ -889,22 +918,16 @@ public class MainActivity extends Activity {
         }
         content.addView(success);
 
-        String qrData = first(result, "qr_data", "qr", "barcode");
-        if (!qrData.isEmpty()) {
-            LinearLayout qrCard = card();
-            qrCard.addView(sectionTitle("QR Palet dari API"));
-            ImageView qr = new ImageView(this);
-            try {
-                qr.setImageBitmap(QrUtils.createQrBitmap(qrData, 520));
-            } catch (WriterException e) {
-                qr.setBackgroundColor(Color.LTGRAY);
+        JSONArray palletRows = result.optJSONArray("data_rak_list");
+        if (palletRows != null && palletRows.length() > 0) {
+            LinearLayout list = card();
+            list.addView(sectionTitle("Pallet terkonfirmasi"));
+            for (int i = 0; i < palletRows.length(); i++) {
+                JSONObject pallet = palletRows.optJSONObject(i);
+                if (pallet == null) continue;
+                list.addView(keyValue(first(pallet, "KodePallet", "kode_pallet"), first(pallet, "KodeRak", "kode_rak")));
             }
-            qrCard.addView(qr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
-            qrCard.addView(primaryButton("Cetak QR Palet", v -> printApiQr(fallback(code, "QR Palet"), qrData)));
-            content.addView(qrCard);
-            if (shouldAutoPrintBluetooth()) {
-                content.postDelayed(() -> printApiQr(fallback(code, "QR Palet"), qrData), 450);
-            }
+            content.addView(list);
         }
         content.addView(secondaryButton("Kembali ke Incoming", v -> reload.run()));
     }
@@ -1090,7 +1113,7 @@ public class MainActivity extends Activity {
         wrapper.addView(small("Batch: " + fallback(first(row, "batch", "batch_number"), "-")));
         wrapper.addView(badge(statusLabel, statusColor));
         if (!scanned && ready && !rack.isEmpty()) {
-            wrapper.addView(tinyButton("Scan QR", v -> {
+            wrapper.addView(tinyButton("Scan QR / EAN", v -> {
                 selectedApiPickingRow = row;
                 startScanner("API_PICKING_RACK");
             }));
@@ -1110,6 +1133,7 @@ public class MainActivity extends Activity {
         String code = first(row, "product_code", "kode_barang", "KodeBarang");
         String name = first(row, "product_name", "nama_barang", "NamaBarang");
         String rawScanPayload = safe(scanPayload).trim();
+        boolean eanScan = rawScanPayload.matches("(?:[0-9]{8}|[0-9]{12,14})");
         String[] scanParts = rawScanPayload.split(";", -1);
         String semicolonPalletCode = extractSemicolonPart(rawScanPayload, 2);
         boolean semicolonPalletScan = scanParts.length >= 9 && !semicolonPalletCode.isEmpty();
@@ -1123,8 +1147,8 @@ public class MainActivity extends Activity {
         String palletCode = semicolonPalletScan
                 ? semicolonPalletCode
                 : (compactPalletScan ? extractedPalletCode.toUpperCase(Locale.US) : "");
-        String scannedCode = compactPalletScan ? "" : extractSemicolonPart(rawScanPayload, 0);
-        String scannedRack = semicolonPalletScan
+        String scannedCode = (eanScan || compactPalletScan) ? "" : extractSemicolonPart(rawScanPayload, 0);
+        String scannedRack = eanScan ? expectedRack : semicolonPalletScan
                 ? extractSemicolonPart(rawScanPayload, 1)
                 : (compactPalletScan ? "" : QrUtils.extractLocationCode(rawScanPayload));
         if (scannedRack.isEmpty() && !compactPalletScan) {
@@ -1189,7 +1213,7 @@ public class MainActivity extends Activity {
         // still-unpicked balance.  Do not use the aggregate stock as the scan
         // quantity: that would make a valid split-rack pick look insufficient.
         int qtyToPick = PickingAllocation.suggestedRackScanQuantity(remainingQty, rackAvailableQty);
-        if (qtyToPick <= 0) {
+        if (!eanScan && qtyToPick <= 0) {
             toast("Qty picking harus lebih dari 0.");
             loadApiPicking(currentApiPickingNota);
             return;
@@ -1220,7 +1244,11 @@ public class MainActivity extends Activity {
                 payload.put("kode_rak", finalScannedRack);
                 payload.put("batch", first(row, "batch", "batch_number"));
                 putIfNotEmpty(payload, "expired_date", first(row, "expired_date", "expired", "expiry_date"));
-                payload.put("qty_pcs", finalQtyToPick);
+                if (eanScan) {
+                    payload.put("barcode_ean", finalScanPayload);
+                } else {
+                    payload.put("qty_pcs", finalQtyToPick);
+                }
                 if (finalPalletScan) {
                     putIfNotEmpty(payload, "pallet_code", finalPalletCode);
                     putIfNotEmpty(payload, "scan_payload", finalScanPayload);
@@ -1241,10 +1269,11 @@ public class MainActivity extends Activity {
                     ));
                     return;
                 }
+                int recordedQty = parseOptionalInt(result, finalQtyToPick, "required_qty");
+                int remainingAfterScan = parseOptionalInt(result, Math.max(remainingQty - recordedQty, 0), "remaining_qty");
                 uiHandler.post(() -> {
-                    recordLocalTransaction("Picking", fallback(first(row, "nota"), currentApiPickingNota), "", code, name, finalScannedRack, "Area Loading", finalQtyToPick, "PCS", "Barang diambil dari Rak Tetap dan siap loading.");
-                    showApiPickingScanned(code, result, finalQtyToPick,
-                            Math.max(remainingQty - finalQtyToPick, 0));
+                    recordLocalTransaction("Picking", fallback(first(row, "nota"), currentApiPickingNota), "", code, name, finalScannedRack, "Area Loading", recordedQty, "PCS", "Barang diambil dari Rak Tetap dan siap loading.");
+                    showApiPickingScanned(code, result, recordedQty, remainingAfterScan);
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> showApiError("Picking", "Scan picking belum berhasil.", e, () -> loadApiPicking(currentApiPickingNota)));
@@ -1259,9 +1288,9 @@ public class MainActivity extends Activity {
         success.setBackground(successBackground());
         success.addView(title("Picking Berhasil", 20));
         success.addView(body(fallback(first(result, "msg", "message"), fallback(code, "Item") + " selesai discan.")));
+        success.addView(small(scannedQty + " PCS tercatat pada scan ini."));
         if (remainingQty > 0) {
-            success.addView(small(scannedQty + " PCS telah dipicking. Masih ada "
-                    + remainingQty + " PCS yang perlu diambil dari rak berikutnya."));
+            success.addView(small("Sisa picking " + remainingQty + " PCS."));
         }
         content.addView(success);
         content.addView(primaryButton(remainingQty > 0 ? "Lanjutkan Picking" : "Muat Ulang Draft",
@@ -1673,7 +1702,7 @@ public class MainActivity extends Activity {
         renderRackLocations(null, true, "");
         executor.execute(() -> {
             try {
-                JSONObject response = apiClient.getWmsRacks(rackQuery, rackTypeFilter, "");
+                JSONObject response = apiClient.getRackMasterRows(rackQuery, rackTypeFilter, currentBranchId());
                 JSONArray rows = normalizeRows(response);
                 uiHandler.post(() -> renderRackLocations(rows, false, ""));
             } catch (Exception e) {
@@ -1684,7 +1713,7 @@ public class MainActivity extends Activity {
 
     private void renderRackLocations(JSONArray rows, boolean loading, String error) {
         currentScreen = "rack_locations";
-        setShell("Lokasi Rak", "Data master rak dari database WMS", "warehouse", true);
+        setShell("Master Rak", "Lokasi dan pengaturan rak dari database WMS", "warehouse", true);
 
         LinearLayout search = card();
         search.addView(dropdownHeader(filterSummary("Filter Rak", rackQuery, rackTypeFilter), rackFilterOpen, v -> {
@@ -1726,6 +1755,9 @@ public class MainActivity extends Activity {
             search.addView(small(activeFilterText(rackQuery, rackTypeFilter, "Tidak ada filter aktif. Tap untuk cari rak atau pilih tipe rak.")));
         }
         content.addView(search);
+        if (authSession.hasPermission("m.operasional.mr.create")) {
+            content.addView(primaryButton("Tambah Rak", v -> loadRackEditor(new JSONObject())));
+        }
 
         LinearLayout list = card();
         list.addView(sectionTitle("Daftar Lokasi Rak"));
@@ -1740,16 +1772,257 @@ public class MainActivity extends Activity {
             list.addView(body("Data rak tidak ditemukan."));
         } else {
             int limit = Math.min(rows.length(), 80);
-            list.addView(body("Menampilkan " + limit + " dari " + rows.length() + " lokasi rak aktif."));
+            list.addView(body("Menampilkan " + limit + " lokasi rak. Gunakan filter untuk mencari rak lainnya."));
             for (int i = 0; i < limit; i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row != null) {
-                    list.addView(rackLocationRow(row, null));
+                    list.addView(rackLocationRow(row, authSession.hasPermission("m.operasional.mr.update")
+                            ? v -> loadRackEditor(row) : null));
                 }
             }
         }
         content.addView(list);
         content.addView(secondaryButton("Muat Inventory API", v -> showInventory()));
+    }
+
+    private void loadRackEditor(JSONObject rack) {
+        int id = rack.optInt("id");
+        String branch = id > 0 ? first(rack, "id_cabang") : currentBranchId();
+        if (branch.isEmpty()) {
+            toast("Cabang rak belum tersedia pada akun. Pilih cabang melalui ERP.");
+            return;
+        }
+        setShell(id == 0 ? "Tambah Rak" : "Edit Rak", "Memuat pengaturan rak", "warehouse", true);
+        content.addView(body("Memuat gudang, group principal, dan produk rak…"));
+        executor.execute(() -> {
+            try {
+                JSONArray warehouses = normalizeRows(apiClient.getRackWarehouses());
+                JSONArray groups = normalizeRows(apiClient.getRackGroups());
+                JSONObject products = id == 0 ? new JSONObject() : apiClient.getRackProducts(id);
+                uiHandler.post(() -> renderRackEditor(rack, branch, warehouses, groups, products));
+            } catch (Exception e) {
+                uiHandler.post(() -> showApiError("Master Rak", "Pengaturan rak belum dapat dimuat.", e, () -> loadRackEditor(rack)));
+            }
+        });
+    }
+
+    private void renderRackEditor(JSONObject rack, String branch, JSONArray warehouses, JSONArray groups, JSONObject products) {
+        int id = rack.optInt("id");
+        setShell(id == 0 ? "Tambah Rak" : "Edit Rak", "Cabang #" + branch, "warehouse", true);
+        LinearLayout form = card();
+        TextView code = body(fallback(first(rack, "kode_rak"), "Kode rak akan dibuat otomatis."));
+        form.addView(sectionTitle("Kode Rak"));
+        form.addView(code);
+        int[] warehouse = {rack.optInt("gudang")}, group = {rack.optInt("id_principal_group")};
+        Button chooseWarehouse = secondaryButton("Pilih Gudang", null);
+        form.addView(chooseWarehouse);
+        android.widget.Spinner category = rackChoice(form, "Kategori Rak", new String[]{"Rak", "Lorong"},
+                "Lorong".equals(first(rack, "type_rak")) ? 1 : 0);
+        EditText number = rackNumber(form, "Nomor Rak / Lorong", rack, "rak", 1);
+        EditText level = rackNumber(form, "Level", rack, "level", 0);
+        EditText column = rackNumber(form, "Kolom", rack, "kolom", 1);
+        EditText sequence = rackNumber(form, "Nomor Urut", rack, "nomor_urut", 1);
+        android.widget.Spinner type = rackChoice(form, "Tipe Rak", new String[]{"Tetap", "Titipan"},
+                "Titipan".equals(first(rack, "type_rak")) ? 1 : 0);
+        android.widget.Spinner mix = rackChoice(form, "Mode Principal", new String[]{"Single", "Mixed"},
+                "mixed_group".equals(first(rack, "mix_mode")) ? 1 : 0);
+        Button chooseGroup = secondaryButton("Pilih Group Principal", null);
+        form.addView(chooseGroup);
+        Runnable preview = () -> {
+            boolean aisle = category.getSelectedItemPosition() == 1;
+            type.setEnabled(!aisle);
+            level.setEnabled(!aisle);
+            chooseGroup.setEnabled(mix.getSelectedItemPosition() == 1);
+            int n = rackValue(number), l = rackValue(level), c = rackValue(column), s = rackValue(sequence);
+            code.setText(warehouse[0] > 0 && n > 0 && l >= 0 && c > 0 && s > 0
+                    ? String.format(Locale.ROOT, "G%d%s%02dL%dK%02dN%02d", warehouse[0], aisle ? "L" : "R", n, l, c, s)
+                    : "Lengkapi posisi untuk membuat kode rak.");
+        };
+        for (android.widget.Spinner field : new android.widget.Spinner[]{category, mix}) {
+            field.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long rowId) {
+                    if (parent == category && position == 1 && rackValue(level) != 0) level.setText("0");
+                    preview.run();
+                }
+                public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+            });
+        }
+        for (EditText field : new EditText[]{number, level, column, sequence}) {
+            field.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) { preview.run(); }
+                public void afterTextChanged(Editable text) {}
+            });
+        }
+        LinkedHashMap<Integer, String> warehouseLabels = rackOptions(warehouses, "number", "code", "name", warehouse[0]);
+        LinkedHashMap<Integer, String> groupLabels = rackOptions(groups, "id", "kode_group", "nama_group", group[0]);
+        chooseWarehouse.setText(warehouseLabels.getOrDefault(warehouse[0], "Pilih Gudang"));
+        chooseGroup.setText(groupLabels.getOrDefault(group[0], "Pilih Group Principal"));
+        chooseWarehouse.setOnClickListener(v -> pickRackOption("Cari Gudang", warehouseLabels, key -> {
+            warehouse[0] = key;
+            chooseWarehouse.setText(warehouseLabels.get(key));
+            preview.run();
+        }));
+        chooseGroup.setOnClickListener(v -> pickRackOption("Cari Group Principal", groupLabels, key -> {
+            group[0] = key;
+            chooseGroup.setText(groupLabels.get(key));
+        }));
+
+        JSONArray expected = products.optJSONArray("product_ids");
+        if (expected == null) expected = new JSONArray();
+        LinkedHashMap<Integer, String> selected = rackOptions(products.optJSONArray("items"), "id_produk", "kode_sku", "nama_produk", 0);
+        for (int i = 0; i < expected.length(); i++) {
+            int productId = expected.optInt(i);
+            selected.putIfAbsent(productId, "Produk #" + productId);
+        }
+        JSONArray initialProducts = expected;
+        form.addView(sectionTitle("Produk"));
+        TextView productSummary = body("");
+        Runnable refreshProducts = () -> productSummary.setText(selected.isEmpty() ? "Semua produk sesuai aturan rak" : TextUtils.join(", ", selected.values()));
+        refreshProducts.run();
+        form.addView(productSummary);
+        form.addView(secondaryButton("Cari Produk", v -> searchRackEditorProducts(selected, refreshProducts)));
+        form.addView(secondaryButton("Lepas Produk", v -> pickRackOption("Lepas dari pilihan rak", selected, key -> {
+            selected.remove(key);
+            refreshProducts.run();
+        })));
+        form.addView(sectionTitle("Ketersediaan"));
+        form.addView(body(fallback(first(rack, "status_rak"), "Kosong") + " · otomatis dari stok fisik"));
+        CheckBox active = new CheckBox(this);
+        active.setText("Status Rak Aktif");
+        active.setChecked(rack.optBoolean("active", true));
+        form.addView(active);
+        content.addView(form);
+        preview.run();
+
+        content.addView(primaryButton("Simpan Rak", v -> {
+            int n = rackValue(number), l = rackValue(level), c = rackValue(column), s = rackValue(sequence);
+            boolean aisle = category.getSelectedItemPosition() == 1;
+            boolean mixed = mix.getSelectedItemPosition() == 1;
+            if (warehouse[0] < 1 || n < 1 || l < 0 || c < 1 || s < 1 || (mixed && group[0] < 1)) {
+                toast("Lengkapi gudang, posisi rak, dan group untuk mode Mixed.");
+                return;
+            }
+            int warehouseNumber = warehouse[0], groupId = group[0];
+            String rackType = aisle ? "Lorong" : type.getSelectedItem().toString();
+            boolean isActive = active.isChecked();
+            JSONArray selectedProducts = new JSONArray(selected.keySet());
+            v.setEnabled(false);
+            executor.execute(() -> {
+                try {
+                    JSONObject payload = new JSONObject()
+                            .put("id_cabang", Integer.parseInt(branch)).put("gudang", warehouseNumber)
+                            .put("rack_category", aisle ? "Lorong" : "Rak")
+                            .put("rak", n).put("level", l).put("kolom", c).put("nomor_urut", s)
+                            .put("type_rak", rackType)
+                            .put("mix_mode", mixed ? "mixed_group" : "single_principal")
+                            .put("id_principal_group", mixed ? groupId : JSONObject.NULL)
+                            .put("product_ids", selectedProducts).put("expected_product_ids", initialProducts)
+                            .put("active", isActive);
+                    apiClient.saveRack(id, payload);
+                    uiHandler.post(() -> { toast("Master rak disimpan."); loadRackLocations(); });
+                } catch (Exception e) {
+                    uiHandler.post(() -> {
+                        v.setEnabled(true);
+                        toast(operatorErrorMessage(e, "Master rak belum dapat disimpan."));
+                    });
+                }
+            });
+        }));
+        content.addView(secondaryButton("Kembali ke Master Rak", v -> loadRackLocations()));
+    }
+
+    private android.widget.Spinner rackChoice(LinearLayout form, String label, String[] labels, int initial) {
+        form.addView(sectionTitle(label));
+        android.widget.Spinner field = new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        field.setAdapter(adapter);
+        field.setSelection(initial);
+        form.addView(field);
+        return field;
+    }
+
+    private EditText rackNumber(LinearLayout form, String label, JSONObject rack, String key, int initial) {
+        form.addView(sectionTitle(label));
+        EditText field = input(String.valueOf(rack.optInt(key, initial)), label, InputType.TYPE_CLASS_NUMBER);
+        form.addView(field);
+        return field;
+    }
+
+    private int rackValue(EditText field) {
+        try { return Integer.parseInt(value(field)); }
+        catch (NumberFormatException e) { return -1; }
+    }
+
+    private LinkedHashMap<Integer, String> rackOptions(JSONArray rows, String idKey, String codeKey, String labelKey, int retained) {
+        LinkedHashMap<Integer, String> options = new LinkedHashMap<>();
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            int id = row.optInt(idKey);
+            if (id > 0 && (id == retained || row.optBoolean("active", true))) {
+                options.put(id, (first(row, codeKey) + " " + first(row, labelKey, "nama_barang", "nama")).trim());
+            }
+        }
+        return options;
+    }
+
+    private void pickRackOption(String label, LinkedHashMap<Integer, String> options, java.util.function.IntConsumer pick) {
+        if (options.isEmpty()) { toast("Tidak ada pilihan yang tersedia."); return; }
+        LinearLayout picker = vertical();
+        EditText keyword = input("", label, InputType.TYPE_CLASS_TEXT);
+        picker.addView(keyword);
+        android.widget.ListView list = new android.widget.ListView(this);
+        picker.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+        AlertDialog dialog = dialogBuilder().setTitle(label).setView(picker).setNegativeButton("Tutup", null).create();
+        List<Integer> keys = new ArrayList<>();
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+        list.setAdapter(adapter);
+        Runnable filter = () -> {
+            String query = value(keyword).toLowerCase(Locale.ROOT);
+            keys.clear();
+            adapter.clear();
+            for (Integer id : options.keySet()) {
+                String item = options.get(id);
+                if (item.toLowerCase(Locale.ROOT).contains(query)) {
+                    keys.add(id);
+                    adapter.add(item);
+                }
+            }
+        };
+        keyword.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { filter.run(); }
+            public void afterTextChanged(Editable text) {}
+        });
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            dialog.dismiss();
+            pick.accept(keys.get(position));
+        });
+        filter.run();
+        dialog.show();
+    }
+
+    private void searchRackEditorProducts(LinkedHashMap<Integer, String> selected, Runnable refresh) {
+        EditText keyword = input("", "Kode SKU atau nama", InputType.TYPE_CLASS_TEXT);
+        dialogBuilder().setTitle("Cari Produk Rak").setView(keyword).setNegativeButton("Batal", null)
+                .setPositiveButton("Cari", (dialog, button) -> {
+                    String search = value(keyword);
+                    if (search.isEmpty()) { toast("Masukkan kode atau nama produk."); return; }
+                    executor.execute(() -> {
+                        try {
+                            LinkedHashMap<Integer, String> matches = rackOptions(
+                                    normalizeRows(apiClient.searchRackProducts(search)), "id", "kode_sku", "nama", 0);
+                            uiHandler.post(() -> pickRackOption("Pilih Produk", matches, id -> {
+                                selected.put(id, matches.get(id));
+                                refresh.run();
+                            }));
+                        } catch (Exception e) {
+                            uiHandler.post(() -> toast(operatorErrorMessage(e, "Produk belum dapat dimuat.")));
+                        }
+                    });
+                }).show();
     }
 
     private void showInventory() {
@@ -1777,7 +2050,7 @@ public class MainActivity extends Activity {
             firstPart = cleanPayload;
         }
         if (!scannedRack.isEmpty()
-                && (isRackCode(firstPart) || firstPart.equalsIgnoreCase(scannedRack) || cleanPayload.toUpperCase(Locale.US).contains("LOCATION"))) {
+                && (isRackCode(firstPart) || cleanPayload.regionMatches(true, 0, "BUDIMAS-WMS|LOCATION|", 0, 21))) {
             inventoryQuery = scannedRack;
             inventoryStatusFilter = "";
             loadInventory();
@@ -2988,7 +3261,7 @@ public class MainActivity extends Activity {
 
         LinearLayout scanner = card();
         scanner.addView(sectionTitle("Rak Tujuan"));
-        scanner.addView(body("Scan rak tetap tujuan. Setelah rak terbaca, sistem akan menampilkan stok titipan yang bisa dipindahkan ke rak tersebut."));
+        scanner.addView(body("Scan rak Tetap atau Lorong tujuan untuk menampilkan stok Titipan."));
         scanner.addView(primaryButton("Scan Rak Tujuan", v -> startScanner("TRANSFER_TARGET_ITEM")));
         content.addView(scanner);
 
@@ -3525,42 +3798,30 @@ public class MainActivity extends Activity {
     }
 
     private void processTransferFilterItem(String payload) {
-        String productCode = extractSemicolonPart(payload, 0);
-        String rackCode = QrUtils.extractLocationCode(payload);
-        String cleanPayload = safe(payload).trim();
-        if (rackCode.isEmpty()) {
-            rackCode = extractSemicolonPart(payload, 1);
-        }
-        if (productCode.isEmpty()) {
-            productCode = QrUtils.extractPalletCode(payload);
-        }
-        if (isRackCode(cleanPayload)) {
-            rackCode = cleanPayload;
-        }
-        if (!productCode.isEmpty() && isRackCode(productCode)) {
+        String scan = safe(payload).trim();
+        String rackCode = QrUtils.extractLocationCode(scan);
+        boolean rackQr = scan.regionMatches(true, 0, "BUDIMAS-WMS|LOCATION|", 0, "BUDIMAS-WMS|LOCATION|".length());
+        String productCode = extractSemicolonPart(scan, 0);
+        boolean rackOnly = rackQr || isRackCode(productCode) || isRackCode(scan);
+
+        if (isRackCode(productCode)) {
             rackCode = productCode;
-            productCode = "";
         }
-        if (productCode.isEmpty() && rackCode.isEmpty()) {
-            toast("QR/barcode belum memuat kode barang atau rak titipan.");
-            if (pendingTransferTargetRack.isEmpty()) {
-                loadTransferStocks();
-            } else {
-                loadTransferStocksForTarget(transferQuery, pendingTransferTargetRack);
+        if (rackOnly && isRackCode(rackCode)) {
+            transferSourceRack = rackCode;
+            transferQuery = "";
+        } else if (!rackOnly && !productCode.isEmpty() && !productCode.contains("|")
+                && !productCode.toUpperCase(Locale.US).startsWith("PLT-")) {
+            transferQuery = productCode;
+            if (isRackCode(rackCode)) {
+                transferSourceRack = rackCode;
             }
+        } else {
+            toast("QR/barcode belum memuat kode barang atau rak titipan.");
             return;
         }
-        if (!productCode.isEmpty()) {
-            transferQuery = productCode;
-        }
-        if (!rackCode.isEmpty()) {
-            transferSourceRack = rackCode;
-        }
-        if (pendingTransferTargetRack.isEmpty()) {
-            loadTransferStocks();
-        } else {
-            loadTransferStocksForTarget(transferQuery, pendingTransferTargetRack);
-        }
+
+        loadTransferStocksForTarget(transferQuery, pendingTransferTargetRack);
     }
 
     private void renderTransferStocks(JSONArray rows, boolean loading, String error) {
@@ -3662,11 +3923,10 @@ public class MainActivity extends Activity {
         renderTransferForm(stock, null, true, "");
         executor.execute(() -> {
             try {
-                JSONObject response = apiClient.getWmsRacks("", "Tetap", "");
-                JSONArray rows = normalizeRows(response);
+                JSONArray rows = fetchTransferRacks("", stock);
                 uiHandler.post(() -> renderTransferForm(stock, rows, false, ""));
             } catch (Exception e) {
-                uiHandler.post(() -> renderTransferForm(stock, new JSONArray(), false, operatorErrorMessage(e, "Rak tetap tujuan belum bisa dimuat.")));
+                uiHandler.post(() -> renderTransferForm(stock, new JSONArray(), false, operatorErrorMessage(e, "Rak tujuan belum bisa dimuat.")));
             }
         });
     }
@@ -3674,7 +3934,7 @@ public class MainActivity extends Activity {
     private void renderTransferForm(JSONObject stock, JSONArray targetRacks, boolean loading, String error) {
         currentScreen = "transfer_form";
         selectedTransferStock = stock;
-        setShell("Transfer Rak", "Rak Tetap tujuan, Lorong jika penuh", "warehouse", true);
+        setShell("Transfer Rak", "Pilih rak Tetap atau Lorong", "warehouse", true);
 
         int availableQty = transferStockQty(stock);
         int perUnit = transferStockPerUnit(stock);
@@ -3685,8 +3945,8 @@ public class MainActivity extends Activity {
 
         LinearLayout form = card();
         form.addView(sectionTitle("Rak Tujuan"));
-        form.addView(body("Rak tujuan utama harus Rak Tetap. Jika kapasitas Rak Tetap penuh, API WMS akan memakai Rak Lorong dengan kolom yang sama."));
-        EditText targetRack = input("", "Input kode rak tujuan Tetap", InputType.TYPE_CLASS_TEXT);
+        form.addView(body("Pilih rak Tetap atau Lorong aktif sebagai tujuan transfer."));
+        EditText targetRack = input("", "Input kode rak Tetap atau Lorong", InputType.TYPE_CLASS_TEXT);
         EditText qtyCt = input(String.valueOf(Math.max(availableCt, 0)), "Qty pindah CT", InputType.TYPE_CLASS_NUMBER);
         EditText qtyPc = input(String.valueOf(Math.max(availablePc, 0)), "Qty pindah PC", InputType.TYPE_CLASS_NUMBER);
         form.addView(targetRack);
@@ -3720,19 +3980,19 @@ public class MainActivity extends Activity {
         content.addView(form);
 
         LinearLayout targets = card();
-        targets.addView(sectionTitle("Rekomendasi Rak Tetap"));
+        targets.addView(sectionTitle("Rak Tetap dan Lorong"));
         if (loading) {
-            targets.addView(body("Memuat rak tetap dari database..."));
+            targets.addView(body("Memuat rak tujuan dari database..."));
         } else if (!error.isEmpty()) {
             TextView err = body(error);
             err.setTextColor(AMBER);
             targets.addView(err);
             targets.addView(secondaryButton("Coba Lagi", v -> showTransferForm(stock)));
         } else if (targetRacks == null || targetRacks.length() == 0) {
-            targets.addView(body("Rak tetap tujuan belum tersedia."));
+            targets.addView(body("Rak Tetap atau Lorong tujuan belum tersedia."));
         } else {
             int limit = Math.min(targetRacks.length(), 10);
-            targets.addView(body("Pilih cepat Rak Tetap aktif. Jika penuh, sistem memakai Rak Lorong pada kolom yang sama."));
+            targets.addView(body("Pilih rak Tetap atau Lorong aktif."));
             for (int i = 0; i < limit; i++) {
                 JSONObject rack = targetRacks.optJSONObject(i);
                 if (rack != null) {
@@ -3740,12 +4000,7 @@ public class MainActivity extends Activity {
                     targets.addView(rackLocationRow(rack, v -> {
                         int transferQty = transferQtyFromInputs(qtyCt, qtyPc, perUnit);
                         if (isValidTransferQty(transferQty, availableQty)) {
-                            String problem = rackValidationProblem(rack, rackCode, "Tetap");
-                            if (!problem.isEmpty()) {
-                                toast(problem);
-                                return;
-                            }
-                            showTransferConfirm(stock, rackCode, transferQty);
+                            verifyTransferTarget(stock, rackCode, transferQty);
                         }
                     }));
                 }
@@ -3770,6 +4025,37 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private JSONArray fetchTransferRacks(String search, JSONObject stock) throws Exception {
+        String branch = first(stock, "id_cabang", "branch_id");
+        JSONArray fixed = normalizeRows(apiClient.getRackMasterRows(search, "Tetap", branch));
+        JSONArray aisles = normalizeRows(apiClient.getRackMasterRows(search, "Lorong", branch));
+        JSONArray options = new JSONArray();
+        for (int i = 0; i < Math.max(fixed.length(), aisles.length()); i++) {
+            for (JSONArray racks : new JSONArray[]{fixed, aisles}) {
+                JSONObject rack = racks.optJSONObject(i);
+                if (rack == null) continue;
+                String code = first(rack, "kode_rak", "KodeRak");
+                if (!code.isEmpty() && transferRackValidationProblem(rack, code).isEmpty()) {
+                    options.put(rack);
+                }
+            }
+        }
+        return options;
+    }
+
+    private String transferRackValidationProblem(JSONObject rack, String code) {
+        String problem = rackValidationProblem(rack, code, "");
+        if (!problem.isEmpty()) return problem;
+
+        String type = first(rack, "type_rak", "shelf_type", "TipeRak");
+        int level = rack.optInt("level", -1);
+        if (("Tetap".equalsIgnoreCase(type) && (level == 0 || level == 1))
+                || ("Lorong".equalsIgnoreCase(type) && level == 0)) {
+            return "";
+        }
+        return "Pilih rak Tetap level 0–1 atau Lorong level 0.";
+    }
+
     private void verifyTransferTarget(JSONObject stock, String targetRack, int qty) {
         String stockProblem = transferStockValidationProblem(stock, qty);
         if (!stockProblem.isEmpty()) {
@@ -3782,13 +4068,12 @@ public class MainActivity extends Activity {
             toast("Rak tujuan tidak boleh sama dengan rak asal");
             return;
         }
-        showLoadingScreen("Cek Rak Tujuan", "Mengecek " + targetRack + " sebagai rak Tetap...");
+        showLoadingScreen("Cek Rak Tujuan", "Mengecek rak tujuan " + targetRack + "...");
         executor.execute(() -> {
             try {
-                JSONObject response = apiClient.getWmsRacks(targetRack, "Tetap", "");
-                JSONArray rows = normalizeRows(response);
+                JSONArray rows = fetchTransferRacks(targetRack, stock);
                 JSONObject rack = findRackByCode(rows, targetRack);
-                String problem = rackValidationProblem(rack, targetRack, "Tetap");
+                String problem = transferRackValidationProblem(rack, targetRack);
                 if (problem.isEmpty()) {
                     uiHandler.post(() -> showTransferConfirm(stock, targetRack, qty));
                 } else {
@@ -4200,6 +4485,10 @@ public class MainActivity extends Activity {
         }
         content.addView(locations);
 
+        LinearLayout badHoldings = card();
+        content.addView(badHoldings);
+        loadBadHoldings(badHoldings, stockOpnameScheduleId);
+
         LinearLayout summary = card();
         summary.addView(sectionTitle("Ringkasan SO"));
         summary.addView(body("Stok sistem tidak ditampilkan. Petugas hanya menghitung fisik barang untuk menjaga akurasi."));
@@ -4220,6 +4509,77 @@ public class MainActivity extends Activity {
                 uiHandler.post(() -> showStockOpnameLocations(rows, false, ""));
             } catch (Exception e) {
                 uiHandler.post(() -> showStockOpnameLocations(null, false, operatorErrorMessage(e, "Lokasi rak belum bisa dimuat dari API.")));
+            }
+        });
+    }
+
+    private void loadBadHoldings(LinearLayout panel, int opnameId) {
+        panel.removeAllViews();
+        panel.addView(sectionTitle("Stok Bad / Karantina Bad"));
+        panel.addView(body("Tidak termasuk stok efektif. Stok Bad lama dihitung terpisah dari kerusakan baru di rak GOOD. Belum dihitung bukan 0 PCS."));
+        panel.addView(body("Memuat saldo dan riwayat Bad..."));
+        executor.execute(() -> {
+            try {
+                JSONArray rows = normalizeRows(apiClient.getWmsBadStock(opnameId, currentBranchId()));
+                uiHandler.post(() -> {
+                    panel.removeAllViews();
+                    panel.addView(sectionTitle("Stok Bad / Karantina Bad"));
+                    panel.addView(body("Tidak termasuk stok efektif. Hitung terpisah dari kerusakan baru di rak GOOD. Menyimpan hitungan tidak mengubah stok/FIFO."));
+                    if (rows.length() == 0) panel.addView(body("Tidak ada saldo Bad pada cakupan ini."));
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.optJSONObject(i);
+                        if (row == null) continue;
+                        panel.addView(title(first(row, "kode_barang") + " · " + first(row, "nama_barang"), 16));
+                        panel.addView(body("Saldo Bad " + row.optInt("system_bad") + " PCS · Periksa lokasi fisik karantina Bad."));
+                        boolean counted = row.has("counted_bad") && !row.isNull("counted_bad");
+                        panel.addView(body(counted ? "Terkonfirmasi: " + row.optInt("counted_bad") + " PCS"
+                                + (row.optBoolean("count_stale") ? " — saldo berubah, hitung ulang" : "") : "Belum dihitung"));
+                        JSONArray sources = row.optJSONArray("sources");
+                        panel.addView(small("Riwayat QC asal, bukan sisa masing-masing lot:"));
+                        for (int j = 0; sources != null && j < sources.length(); j++) {
+                            JSONObject source = sources.optJSONObject(j);
+                            if (source != null) panel.addView(small(fallback(first(source, "retur_no", "reference_no"), "Retur")
+                                    + " · QC #" + source.optInt("quarantine_id") + " · Bad saat QC " + source.optInt("qty_bad")
+                                    + " PCS · Batch " + first(source, "batch_number") + " · Expired " + first(source, "expired_date")));
+                        }
+                        if (opnameId <= 0) continue;
+                        EditText qty = input("", "Hasil hitung Bad (PCS), kosong = belum dihitung", InputType.TYPE_CLASS_NUMBER);
+                        EditText reason = input("", "Alasan selisih / lokasi fisik Bad", InputType.TYPE_CLASS_TEXT);
+                        CheckBox checked = new CheckBox(this);
+                        checked.setText("Saya sudah memeriksa dan menghitung fisik Bad");
+                        checked.setTextColor(isDarkMode() ? Color.WHITE : Color.DKGRAY);
+                        panel.addView(qty); panel.addView(reason); panel.addView(checked);
+                        TextView save = primaryButton("Simpan Hitung Bad", v -> {
+                            int count = parsePositiveInt(value(qty), -1);
+                            if (value(qty).isEmpty() || count < 0 || !checked.isChecked()) {
+                                toast("Isi jumlah Bad dan centang konfirmasi fisik. Kosong bukan 0."); return;
+                            }
+                            if (count != row.optInt("system_bad") && value(reason).isEmpty()) {
+                                toast("Alasan selisih Bad wajib diisi."); return;
+                            }
+                            final String countReason = value(reason);
+                            executor.execute(() -> {
+                                try {
+                                    JSONObject payload = new JSONObject();
+                                    payload.put("id_produk", row.optInt("id_produk"));
+                                    payload.put("counted_bad", count); payload.put("confirmed", true);
+                                    payload.put("notes", countReason);
+                                    apiClient.confirmWmsBadStock(opnameId, payload);
+                                    uiHandler.post(() -> { toast("Hitung Bad tersimpan; saldo belum berubah."); loadBadHoldings(panel, opnameId); });
+                                } catch (Exception e) {
+                                    uiHandler.post(() -> toast(operatorErrorMessage(e, "Hitung Bad belum tersimpan.")));
+                                }
+                            });
+                        });
+                        panel.addView(save);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    panel.removeAllViews(); panel.addView(sectionTitle("Stok Bad / Karantina Bad"));
+                    panel.addView(body(operatorErrorMessage(e, "Stok Bad belum dapat dimuat. Jangan dianggap nol.")));
+                    panel.addView(secondaryButton("Muat Ulang Bad", v -> loadBadHoldings(panel, opnameId)));
+                });
             }
         });
     }
@@ -4532,7 +4892,7 @@ public class MainActivity extends Activity {
             warningView.setTextColor(AMBER);
             form.addView(warningView);
         }
-        form.addView(body("Saldo WMS menjadi nilai awal GOOD. BAD dimulai dari 0; ubah qty jika hasil fisik berbeda."));
+        form.addView(body("Saldo WMS menjadi nilai awal GOOD. BAD di form ini hanya kerusakan yang baru ditemukan di rak ini. Stok BAD lama wajib dihitung terpisah pada bagian Karantina Bad."));
 
         final JSONArray configuredUoms = stockOpnameEffectiveUomRows(uomRows);
         final JSONObject baseUom = stockOpnameBaseUom(configuredUoms);
@@ -5397,6 +5757,11 @@ public class MainActivity extends Activity {
         LinearLayout info = card();
         info.addView(sectionTitle("Pemeriksaan Barang Gagal Kirim"));
         info.addView(body("Barang GOOD dikembalikan ke rak Tetap/Lorong. Barang BAD dicatat sebagai stok rusak."));
+        info.addView(secondaryButton("Lihat Stok Bad Tersimpan", v -> {
+            setShell("Stok Bad", "Saldo rusak terpisah dari stok efektif", "warehouse", true);
+            LinearLayout bad = card(); content.addView(bad); loadBadHoldings(bad, 0);
+            content.addView(secondaryButton("Kembali ke QC", back -> loadQuarantineQc()));
+        }));
         content.addView(info);
 
         LinearLayout search = card();
@@ -5469,7 +5834,7 @@ public class MainActivity extends Activity {
      * active Tetap/Lorong racks in this quarantine item's branch, which avoids
      * manual typos and prevents choosing a rack from a different branch.
      */
-    private void showQuarantineRackPicker(int quarantineId, TextView selectedField) {
+    private void showQuarantineRackPicker(int quarantineId, TextView selectedField, Runnable rackChanged) {
         if (quarantineId <= 0) {
             toast("Data karantina tidak valid. Muat ulang daftar QC.");
             return;
@@ -5522,6 +5887,7 @@ public class MainActivity extends Activity {
                             TextView option = masterOptionRow(code, label);
                             option.setOnClickListener(v -> {
                                 quarantineTargetRack = code;
+                                rackChanged.run();
                                 selectedField.setText("Rak tujuan GOOD: " + code + "   Ubah");
                                 if (dialog[0] != null) {
                                     dialog[0].dismiss();
@@ -5552,6 +5918,103 @@ public class MainActivity extends Activity {
         dialog[0].show();
     }
 
+    private void showQuarantinePalletPicker(int quarantineId, TextView selectedField, QcPalletAllocation allocation) {
+        if (quarantineTargetRack.isEmpty()) {
+            toast("Pilih rak tujuan GOOD terlebih dahulu.");
+            return;
+        }
+        final String selectedRack = quarantineTargetRack;
+        LinearLayout pickerBody = new LinearLayout(this);
+        pickerBody.setOrientation(LinearLayout.VERTICAL);
+        pickerBody.setPadding(dp(20), dp(6), dp(20), 0);
+        EditText search = input("", "Cari kode pallet", InputType.TYPE_CLASS_TEXT);
+        pickerBody.addView(search);
+        pickerBody.addView(small("Pilih pallet tempat barang GOOD benar-benar dikembalikan. Sistem tidak menebak."));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(choices);
+        pickerBody.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+        final AlertDialog[] dialog = new AlertDialog[1];
+        Runnable load = () -> {
+            choices.removeAllViews();
+            choices.addView(body("Memuat pallet..."));
+            final String keyword = value(search);
+            executor.execute(() -> {
+                try {
+                    JSONArray rows = normalizeRows(apiClient.getWmsQuarantineTargetPallets(quarantineId, selectedRack, keyword));
+                    uiHandler.post(() -> {
+                        if (quarantineId != quarantineRackContextId || !selectedRack.equals(quarantineTargetRack)) return;
+                        choices.removeAllViews();
+                        if (rows.length() == 0) choices.addView(body("Pallet aktif yang sesuai tidak ditemukan. Periksa master pallet dan rak tujuan."));
+                        for (int i = 0; i < rows.length(); i++) {
+                            JSONObject p = rows.optJSONObject(i);
+                            if (p == null) continue;
+                            final int id = p.optInt("id", 0);
+                            final String code = first(p, "kode_pallet");
+                            if (id <= 0 || code.isEmpty()) continue;
+                            String capacity = "Tujuan GOOD di rak " + selectedRack;
+                            if (p.optInt("max_qty_pcs",0) > 0) capacity += " · Batas " + p.optInt("max_qty_pcs") + " PCS";
+                            if (p.optInt("max_qty_karton",0) > 0) capacity += " · Batas " + p.optInt("max_qty_karton") + " CT";
+                            if (p.optDouble("max_berat_kg",0) > 0) capacity += " · Batas " + p.optString("max_berat_kg") + " kg";
+                            TextView option = masterOptionRow(code, capacity);
+                            option.setOnClickListener(v -> {
+                                if (quarantineId != quarantineRackContextId || !selectedRack.equals(quarantineTargetRack)) return;
+                                allocation.palletId = id;
+                                allocation.code = code;
+                                selectedField.setText("Pallet tujuan GOOD: " + code + "   Ubah");
+                                dialog[0].dismiss();
+                            });
+                            choices.addView(option);
+                        }
+                    });
+                } catch (Exception error) {
+                    uiHandler.post(() -> {
+                        choices.removeAllViews();
+                        choices.addView(body(operatorErrorMessage(error, "Pallet tujuan belum bisa dimuat.")));
+                    });
+                }
+            });
+        };
+        pickerBody.addView(secondaryButton("Cari Pallet", v -> load.run()));
+        dialog[0] = dialogBuilder().setTitle("Pallet Tujuan GOOD").setView(pickerBody).setNegativeButton("Batal", null).create();
+        dialog[0].setOnShowListener(v -> load.run());
+        dialog[0].show();
+    }
+
+    private void renderQuarantinePalletAllocations(int quarantineId, LinearLayout panel) {
+        panel.removeAllViews();
+        panel.addView(sectionTitle("Pembagian GOOD per Pallet"));
+        panel.addView(small("Boleh beberapa pallet. Jumlah seluruh pallet harus sama dengan GOOD; kapasitas mengikuti Master Pallet."));
+        for (int i = 0; i < quarantinePalletAllocations.size(); i++) {
+            QcPalletAllocation allocation = quarantinePalletAllocations.get(i);
+            TextView picker = masterSelectionField(allocation.palletId <= 0 ? "Pilih pallet GOOD " + (i+1) : allocation.code + "   Ubah");
+            picker.setOnClickListener(v -> showQuarantinePalletPicker(quarantineId,picker,allocation));
+            panel.addView(picker);
+            EditText qty = input(allocation.quantity,"GOOD pallet " + (i+1) + " (PCS)",InputType.TYPE_CLASS_NUMBER);
+            qty.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s,int start,int count,int after) { }
+                public void onTextChanged(CharSequence s,int start,int before,int count) { allocation.quantity = s.toString(); }
+                public void afterTextChanged(android.text.Editable s) { }
+            });
+            panel.addView(qty);
+            EditText weight = input(allocation.weightKg,"Berat GOOD pallet " + (i+1) + " (kg, wajib jika master membatasi berat)",InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            weight.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s,int start,int count,int after) { }
+                public void onTextChanged(CharSequence s,int start,int before,int count) { allocation.weightKg = s.toString(); }
+                public void afterTextChanged(android.text.Editable s) { }
+            });
+            panel.addView(weight);
+            if (quarantinePalletAllocations.size() > 1) panel.addView(secondaryButton("Hapus pallet " + (i+1),v -> {
+                quarantinePalletAllocations.remove(allocation);renderQuarantinePalletAllocations(quarantineId,panel);
+            }));
+        }
+        panel.addView(secondaryButton("Tambah pallet GOOD",v -> {
+            if (quarantinePalletAllocations.size() >= 100) { toast("Maksimal 100 pallet per QC.");return; }
+            quarantinePalletAllocations.add(new QcPalletAllocation(""));renderQuarantinePalletAllocations(quarantineId,panel);
+        }));
+    }
+
     private void showQuarantineQcForm(JSONObject item) {
         currentScreen = "quarantine_qc_form";
         int total = parseOptionalInt(item, 0, "qty_pcs");
@@ -5559,6 +6022,8 @@ public class MainActivity extends Activity {
         if (quarantineId != quarantineRackContextId) {
             quarantineRackContextId = quarantineId;
             quarantineTargetRack = "";
+            quarantinePalletAllocations.clear();
+            quarantinePalletAllocations.add(new QcPalletAllocation(String.valueOf(total)));
         }
         setShell("Proses QC", fallback(first(item, "kode_barang"), "Karantina"), "warehouse", true);
 
@@ -5600,11 +6065,19 @@ public class MainActivity extends Activity {
         TextView rack = masterSelectionField(quarantineTargetRack.isEmpty()
                 ? "Pilih Rak Tetap / Lorong untuk GOOD"
                 : "Rak tujuan GOOD: " + quarantineTargetRack + "   Ubah");
-        rack.setOnClickListener(v -> showQuarantineRackPicker(quarantineId, rack));
+        LinearLayout palletPanel = new LinearLayout(this);
+        palletPanel.setOrientation(LinearLayout.VERTICAL);
+        renderQuarantinePalletAllocations(quarantineId,palletPanel);
+        rack.setOnClickListener(v -> showQuarantineRackPicker(quarantineId,rack,() -> {
+            quarantinePalletAllocations.clear();quarantinePalletAllocations.add(new QcPalletAllocation(value(good)));
+            renderQuarantinePalletAllocations(quarantineId,palletPanel);
+        }));
         EditText qcName = input("", "Nama checker / QC", InputType.TYPE_CLASS_TEXT);
         form.addView(good);
         form.addView(bad);
         form.addView(rack);
+        form.addView(palletPanel);
+        form.addView(small("Pallet wajib dipilih jika GOOD > 0. Saldo rak dan rincian pallet dicatat bersamaan; BAD tidak masuk pallet GOOD."));
         form.addView(qcName);
         form.addView(primaryButton("Simpan Hasil QC", v -> submitQuarantineQc(item,
                 value(good), value(bad), quarantineTargetRack, value(qcName),
@@ -5626,6 +6099,19 @@ public class MainActivity extends Activity {
             toast("Rak Tetap/Lorong wajib dipilih untuk barang GOOD.");
             return;
         }
+        String allocationError = QcPalletAllocation.validate(quarantinePalletAllocations,good);
+        if (allocationError != null) {
+            toast(allocationError);
+            return;
+        }
+        final JSONArray allocations = new JSONArray();
+        try {
+            if (good > 0) for (QcPalletAllocation allocation : quarantinePalletAllocations) {
+                JSONObject row = new JSONObject().put("pallet_id",allocation.palletId).put("qty_pcs",QcPalletAllocation.pcs(allocation.quantity));
+                if (allocation.weightKg != null && !allocation.weightKg.trim().isEmpty()) row.put("weight_kg",allocation.weightKg.trim());
+                allocations.put(row);
+            }
+        } catch (Exception e) { toast("Pembagian pallet belum valid.");return; }
         if (qcName.isEmpty()) {
             toast("Nama checker / QC wajib diisi.");
             return;
@@ -5642,6 +6128,7 @@ public class MainActivity extends Activity {
                 payload.put("qty_good", good);
                 payload.put("qty_bad", bad);
                 payload.put("target_rack", rack);
+                payload.put("pallet_allocations",allocations);
                 payload.put("qc_name", qcName);
                 if (needsLot) {
                     payload.put("lot_confirmed", true);
@@ -5653,6 +6140,7 @@ public class MainActivity extends Activity {
                 JSONObject result = apiClient.processWmsQuarantineQc(payload);
                 uiHandler.post(() -> {
                     quarantineTargetRack = "";
+                    quarantinePalletAllocations.clear();
                     quarantineRackContextId = 0;
                     setShell("QC Selesai", fallback(first(item, "kode_barang"), "Karantina"), "warehouse", true);
                     LinearLayout success = card();
@@ -5953,13 +6441,77 @@ public class MainActivity extends Activity {
         return payload;
     }
 
+    void showNotifications() {
+        if (!authSession.isLoggedIn()) return;
+        currentScreen = "notifications";
+        setShell("Notifikasi", "", "dashboard", true);
+        LinearLayout inbox = content;
+        inbox.addView(body("Memuat notifikasi…"));
+        String token = authSession.getToken();
+        executor.execute(() -> {
+            try {
+                JSONArray items = apiClient.getNotifications();
+                runOnUiThread(() -> renderInbox(inbox, token, items, false));
+            } catch (Exception ignored) {
+                runOnUiThread(() -> renderInbox(inbox, token, new JSONArray(), true));
+            }
+        });
+    }
+
+    private void renderInbox(LinearLayout inbox, String token, JSONArray items, boolean failed) {
+        if (isFinishing() || isDestroyed() || content != inbox || !token.equals(authSession.getToken())) return;
+        inbox.removeAllViews();
+        if (failed || items.length() == 0) {
+            LinearLayout empty = card();
+            empty.addView(sectionTitle(failed ? "Gagal memuat notifikasi" : "Belum ada notifikasi"));
+            if (failed) empty.addView(body("Periksa koneksi dan coba lagi."));
+            inbox.addView(empty);
+        } else {
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.optJSONObject(index);
+                if (item == null) continue;
+                LinearLayout notice = card();
+                notice.addView(sectionTitle(fallback(item.optString("title"), "Notifikasi")));
+                notice.addView(body(item.optString("message")));
+                inbox.addView(notice);
+            }
+        }
+        inbox.addView(secondaryButton("Muat ulang", v -> showNotifications()));
+    }
+
+    private void showNotificationSettings() {
+        currentScreen = "notification-settings";
+        setShell("Pengaturan Notifikasi", "", "settings", true);
+        LinearLayout panel = card();
+        panel.addView(sectionTitle("Pemberitahuan perangkat"));
+        boolean enabled = PushRegistration.isOptedIn(this);
+        boolean systemEnabled = PushRegistration.isSystemEnabled(this);
+        panel.addView(body(enabled && systemEnabled
+                ? "Notifikasi perangkat aktif."
+                : "Notifikasi perangkat nonaktif."));
+        panel.addView(primaryButton(enabled ? "Nonaktifkan notifikasi" : "Aktifkan notifikasi", v -> {
+            PushRegistration.setEnabled(this, !enabled);
+            showNotificationSettings();
+        }));
+        if (enabled && !systemEnabled) {
+            panel.addView(secondaryButton("Buka pengaturan Android", v -> {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            }));
+        }
+        content.addView(panel);
+    }
+
     private void showSettings() {
         showSettingsWithDevices(null, "");
     }
 
     private void showSettingsWithDevices(List<String[]> devices, String note) {
         currentScreen = "settings";
-        setShell("Settings", "Printer Bluetooth, tampilan, dan preferensi cetak", "settings", true);
+        setShell("Pengaturan", "", "settings", true);
+        content.addView(dashboardListTile("Notifikasi", "Atur pemberitahuan di perangkat",
+                R.drawable.ic_action_bell, BLUE, v -> showNotificationSettings()));
 
         LinearLayout appearance = card();
         appearance.addView(dropdownHeader("Tampilan", settingsAppearanceOpen, v -> {
@@ -6569,7 +7121,7 @@ public class MainActivity extends Activity {
             prompt = "Scan QR/barcode barang atau QR rak";
         }
         if ("API_PICKING_RACK".equals(mode)) {
-            prompt = "Scan QR barang/rak picking";
+            prompt = "Scan EAN barang atau QR rak/pallet picking";
         }
         if ("API_INCOMING_NOTA".equals(mode)) {
             prompt = "Scan QR/barcode nota incoming";
@@ -6916,7 +7468,9 @@ public class MainActivity extends Activity {
 
         String code = first(rack, "kode_rak", "KodeRak");
         String type = fallback(first(rack, "type_rak", "shelf_type", "TipeRak"), "-");
-        String status = fallback(first(rack, "status_rak", "status", "StatusRak"), "-");
+        boolean lorong = "Lorong".equalsIgnoreCase(type);
+        String availability = fallback(first(rack, "availability", "status_rak", "status"), "-");
+        boolean active = rack.optBoolean("active", true) && !"Nonaktif".equalsIgnoreCase(availability);
         int qty = parseOptionalInt(rack, 0, "qty_pcs", "QtyPcs", "SaldoRak", "quantity", "stock_qty");
         String placements = fallback(first(rack, "placement_count", "PlacementCount"), "0");
         int rackColor = rackTypeColor(type);
@@ -6931,21 +7485,26 @@ public class MainActivity extends Activity {
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(title);
-        text.addView(body("G" + fallback(first(rack, "gudang"), "-")
-                + " | R" + fallback(first(rack, "rak"), "-")
+        text.addView(body("Gudang G" + fallback(first(rack, "gudang"), "-")
+                + " · " + (lorong ? "Lorong L" : "Rak R") + fallback(first(rack, "rak"), "-")
                 + " | L" + fallback(first(rack, "level"), "-")
                 + " | K" + fallback(first(rack, "kolom"), "-")
                 + " | N" + fallback(first(rack, "nomor_urut"), "-")));
-        text.addView(small("Placement: " + placements));
+        boolean mixed = "mixed_group".equalsIgnoreCase(first(rack, "mix_mode"));
+        String principal = mixed ? "Mixed · " + fallback(first(rack, "principal_group_name"), "-") : "Single Principal";
+        text.addView(small(principal + " · " + placements + " penempatan"));
+        String products = first(rack, "product_setting_label");
+        if (!products.isEmpty()) text.addView(small(products));
         top.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(stockQtyPanel(qty, -1, -1, rackColor));
         row.addView(top);
 
         LinearLayout meta = horizontal();
         meta.setPadding(0, dp(7), 0, 0);
-        meta.addView(rackTypePill(type));
-        int statusColor = "Nonaktif".equalsIgnoreCase(status) ? MUTED : ("Kosong".equalsIgnoreCase(status) ? AMBER : GREEN);
-        meta.addView(priorityPill(status, statusColor));
+        meta.addView(rackTypePill(lorong ? "Tetap" : type));
+        meta.addView(priorityPill("Isi".equalsIgnoreCase(availability) ? "Terisi" : availability,
+                qty > 0 ? GREEN : AMBER));
+        meta.addView(priorityPill(active ? "Aktif" : "Nonaktif", active ? GREEN : MUTED));
         if (action != null) {
             meta.addView(compactAction("Pakai", action));
         } else if (!code.isEmpty()) {
@@ -6983,6 +7542,11 @@ public class MainActivity extends Activity {
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(name);
+        String scanUnit = first(item, "scan_uom_code", "scan_uom_name");
+        int scanFactor = parseOptionalInt(item, 0, "scan_uom_factor");
+        if (!scanUnit.isEmpty() && scanFactor > 0) {
+            text.addView(body("EAN dipindai · 1 " + scanUnit + " = " + scanFactor + " PCS"));
+        }
         text.addView(body("Rak: " + fallback(first(item, "location", "kode_rak", "KodeRak"), "-")));
         String readyStatus = first(item, "wms_ready_status", "ready_picking_note");
         if (!readyStatus.isEmpty()) {
@@ -7258,17 +7822,6 @@ public class MainActivity extends Activity {
             printBitmap("QR Pallet Budimas WMS", bitmap);
         } catch (WriterException e) {
             toast("Gagal membuat QR");
-        }
-    }
-
-    private void printApiQr(String title, String qrData) {
-        try {
-            Bitmap bitmap = isBluetoothPrintMode()
-                    ? QrUtils.createApiQrThermalLabel(title, qrData, printerSettings.getPaperWidth())
-                    : QrUtils.createQrBitmap(qrData, 900);
-            printBitmap(title, bitmap);
-        } catch (WriterException e) {
-            toast("Gagal membuat QR dari API");
         }
     }
 
@@ -8051,38 +8604,59 @@ public class MainActivity extends Activity {
 
     private LinearLayout header(String title, String subtitle, boolean showBack) {
         LinearLayout wrapper = vertical();
-        boolean loadingHeader="Checking & Pre-Loading".equals(title);
-        if(loadingHeader)wrapper.setBackgroundColor(PRIMARY_FILL);
         wrapper.setPadding(dp(16), dp(12), dp(16), dp(14));
         LinearLayout row = horizontal();
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         if (showBack) {
-            TextView back = navIcon("‹");
-            if(loadingHeader){back.setTextColor(Color.WHITE);back.setBackground(pressable(PRIMARY_FILL,colorWithAlpha(Color.WHITE,70),12));}
-            back.setContentDescription("Kembali ke beranda");
-            back.setOnClickListener(v -> showDashboard());
-            LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(48), dp(48));
-            backLp.setMargins(0, 0, dp(12), 0);
-            row.addView(back, backLp);
+            boolean notificationSettings = "notification-settings".equals(currentScreen);
+            row.addView(headerAction(R.drawable.ic_action_back, "Kembali", v -> {
+                if (notificationSettings) showSettings();
+                else showDashboard();
+            }));
         }
 
         LinearLayout text = vertical();
-        TextView eyebrow = small("dashboard".equals(currentScreen) ? "OPERASIONAL GUDANG" : "BUDIMAS WMS");
-        eyebrow.setTextSize(10);
-        eyebrow.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        eyebrow.setLetterSpacing(0.12f);
-        eyebrow.setTextColor(loadingHeader?Color.rgb(221,234,255):BLUE);
-        text.addView(eyebrow);
+        TextView brand = small("BUDIMAS WMS");
+        brand.setTextSize(10);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        brand.setLetterSpacing(0.08f);
+        brand.setTextColor(BLUE);
+        text.addView(brand);
         text.addView(space(3));
-        TextView pageTitle=title(title,loadingHeader?20:23);if(loadingHeader)pageTitle.setTextColor(Color.WHITE);text.addView(pageTitle);
-        TextView description = small(subtitle);
-        description.setTextSize(12);
-        if(loadingHeader)description.setTextColor(Color.rgb(221,234,255));
-        text.addView(description);
-        row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        text.addView(title(title, 21));
+        if (!subtitle.isEmpty()) {
+            TextView description = small(subtitle);
+            description.setTextSize(12);
+            text.addView(description);
+        }
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (showBack) textParams.setMarginStart(dp(10));
+        row.addView(text, textParams);
+
+        if (!showBack && "dashboard".equals(currentScreen)) {
+            row.addView(headerAction(R.drawable.ic_action_bell, "Notifikasi", v -> showNotifications()));
+            row.addView(headerAction(R.drawable.ic_action_logout, "Keluar", v -> {
+                PushRegistration.logout(this);
+                authSession.clear();
+                showLogin();
+            }));
+        }
         wrapper.addView(row);
         return wrapper;
+    }
+
+    private View headerAction(int icon, String label, View.OnClickListener action) {
+        android.widget.ImageButton button = new android.widget.ImageButton(this);
+        button.setImageResource(icon);
+        button.setColorFilter(INK);
+        button.setBackground(pressable(CARD, CARD_BORDER, 12));
+        button.setContentDescription(label);
+        button.setOnClickListener(action);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
+        params.setMarginStart(dp(6));
+        button.setLayoutParams(params);
+        return button;
     }
 
     private LinearLayout bottomNav(String activeTab) {
@@ -8090,11 +8664,11 @@ public class MainActivity extends Activity {
         nav.setGravity(Gravity.CENTER);
         nav.setPadding(dp(8), dp(6), dp(8), dp(6));
         nav.setBackground(round(CARD, CARD_BORDER, 0));
-        nav.addView(navItem("Home", "dashboard", activeTab, R.drawable.ic_home, v -> showDashboard()));
+        nav.addView(navItem("Beranda", "dashboard", activeTab, R.drawable.ic_home, v -> showDashboard()));
         nav.addView(navItem("Incoming", "receiving", activeTab, R.drawable.ic_box, v -> showApiIncoming()));
         nav.addView(navItem("Picking", "putaway", activeTab, R.drawable.ic_scan, v -> showApiPicking()));
         nav.addView(navItem("Rak", "warehouse", activeTab, R.drawable.ic_warehouse, v -> showRackLocations()));
-        nav.addView(navItem("Setting", "settings", activeTab, R.drawable.ic_settings, v -> showSettings()));
+        nav.addView(navItem("Pengaturan", "settings", activeTab, R.drawable.ic_settings, v -> showSettings()));
         return nav;
     }
 
@@ -8230,11 +8804,166 @@ public class MainActivity extends Activity {
         return tile;
     }
 
+    private void showStockAdjustments() {
+        currentScreen = "stock_adjustments";
+        setShell("Penyesuaian Stok", "Pilih jenis penyesuaian", "warehouse", true);
+        LinearLayout actions = card();
+        actions.addView(primaryButton("Transfer Antar Rak", v -> showStockAdjustmentSearch("", null, true)));
+        actions.addView(primaryButton("Pindahkan GOOD ke BAD", v -> showStockAdjustmentSearch("", null, false)));
+        actions.addView(secondaryButton("Penempatan dari Rak Titipan", v -> showTransferStocks()));
+        content.addView(actions);
+    }
+
+    private void showStockAdjustmentSearch(String query, JSONArray rows, boolean transfer) {
+        currentScreen = "adjustment_good_to_bad";
+        String operation = transfer ? "Transfer Antar Rak" : "GOOD ke BAD";
+        setShell(operation, "Pilih lot dan pallet dari cabang login", "warehouse", true);
+        LinearLayout search = card();
+        EditText keyword = input(query, "Kode pallet, rak, atau SKU", InputType.TYPE_CLASS_TEXT);
+        search.addView(keyword);
+        search.addView(primaryButton("Cari Lot", v -> {
+            String term = value(keyword).trim();
+            if (term.isEmpty()) {
+                toast("Isi kode pallet, rak, atau SKU.");
+                return;
+            }
+            showLoadingScreen(operation, "Mencari stok yang terpetakan...");
+            executor.execute(() -> {
+                try {
+                    JSONArray result = normalizeRows(apiClient.getAdjustmentLots(currentBranchId(), term));
+                    uiHandler.post(() -> showStockAdjustmentSearch(term, result, transfer));
+                } catch (Exception e) {
+                    uiHandler.post(() -> showApiError(operation, "Lot belum dapat dimuat.", e,
+                            () -> showStockAdjustmentSearch(term, null, transfer)));
+                }
+            });
+        }));
+        content.addView(search);
+        if (rows == null) return;
+        if (rows.length() == 0) content.addView(body("Lot GOOD dengan pallet fisik tidak ditemukan."));
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject lot = rows.optJSONObject(i);
+            if (lot == null) continue;
+            LinearLayout item = card();
+            item.addView(title(first(lot, "kode_barang") + " · " + first(lot, "nama_barang"), 16));
+            item.addView(body(first(lot, "kode_rak") + " · " + first(lot, "kode_pallet") + " · "
+                    + lot.optInt("qty_pcs") + " PCS"));
+            item.addView(small("Batch " + fallback(first(lot, "batch_number"), "—") + " · Exp "
+                    + fallback(first(lot, "expired_date"), "—")));
+            item.addView(secondaryButton("Pilih Lot", v -> showStockAdjustmentForm(query, lot, transfer)));
+            content.addView(item);
+        }
+    }
+
+    private void showStockAdjustmentForm(String query, JSONObject lot, boolean transfer) {
+        currentScreen = "adjustment_good_to_bad_form";
+        String operation = transfer ? "Transfer Antar Rak" : "GOOD ke BAD";
+        setShell(operation, first(lot, "kode_barang") + " · " + first(lot, "kode_pallet"), "warehouse", true);
+        LinearLayout form = card();
+        if (transfer) {
+            form.addView(body("Pallet utuh · " + lot.optInt("qty_pcs") + " PCS"));
+            EditText target = input("", "Kode rak tujuan", InputType.TYPE_CLASS_TEXT);
+            form.addView(target);
+            form.addView(primaryButton("Tinjau Transfer", v -> {
+                String rack = value(target).trim();
+                if (rack.isEmpty() || rack.equalsIgnoreCase(first(lot, "kode_rak"))) {
+                    toast("Isi kode rak tujuan yang berbeda dari rak asal.");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Konfirmasi Transfer Antar Rak")
+                        .setMessage("Pindahkan pallet " + first(lot, "kode_pallet") + " ke " + rack + "?")
+                        .setNegativeButton("Batal", null)
+                        .setPositiveButton("Konfirmasi", (dialog, which) -> moveAdjustmentPallet(query, lot, rack))
+                        .show();
+            }));
+            form.addView(secondaryButton("Kembali ke Pencarian", v -> showStockAdjustmentSearch(query, null, true)));
+            content.addView(form);
+            return;
+        }
+        form.addView(body("Pindahkan barang secara fisik ke KARANTINA-BAD setelah konfirmasi berhasil."));
+        EditText qty = input("", "Jumlah PCS", InputType.TYPE_CLASS_NUMBER);
+        EditText note = input("", "Alasan penyesuaian", InputType.TYPE_CLASS_TEXT);
+        form.addView(qty);
+        form.addView(note);
+        form.addView(primaryButton("Tinjau Pemindahan", v -> {
+            int quantity = parsePositiveInt(value(qty), 0);
+            String reason = value(note).trim();
+            if (quantity <= 0 || quantity > lot.optInt("qty_pcs") || reason.isEmpty() || reason.length() > 500) {
+                toast("Isi jumlah PCS yang tersedia dan alasan penyesuaian.");
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Konfirmasi GOOD ke BAD")
+                    .setMessage(quantity + " PCS akan dipindahkan ke KARANTINA-BAD.")
+                    .setNegativeButton("Batal", null)
+                    .setPositiveButton("Konfirmasi", (dialog, which) ->
+                        moveGoodToBad(query, lot, quantity, reason, java.util.UUID.randomUUID().toString()))
+                    .show();
+        }));
+        form.addView(secondaryButton("Kembali ke Pencarian", v -> showStockAdjustmentSearch(query, null, false)));
+        content.addView(form);
+    }
+
+    private void moveGoodToBad(String query, JSONObject lot, int qty, String note, String clientKey) {
+        showLoadingScreen("GOOD ke BAD", "Menyimpan pemindahan lot...");
+        executor.execute(() -> {
+            try {
+                JSONObject request = new JSONObject();
+                request.put("id_cabang", currentBranchId());
+                request.put("stock_id", lot.optLong("stock_id"));
+                request.put("kode_pallet", first(lot, "kode_pallet"));
+                request.put("qty_pcs", qty);
+                request.put("note", note);
+                request.put("client_key", clientKey);
+                JSONObject result = apiClient.moveGoodToBad(request);
+                uiHandler.post(() -> {
+                    showStockAdjustmentSearch(query, null, false);
+                    new AlertDialog.Builder(this).setTitle("Pemindahan Berhasil")
+                            .setMessage(qty + " PCS masuk KARANTINA-BAD · #" + result.optLong("quarantine_id"))
+                            .setPositiveButton("Tutup", null).show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> showApiError("GOOD ke BAD", "Pemindahan belum dapat dikonfirmasi.", e,
+                        () -> moveGoodToBad(query, lot, qty, note, clientKey)));
+            }
+        });
+    }
+
+    private void moveAdjustmentPallet(String query, JSONObject lot, String rack) {
+        showLoadingScreen("Transfer Antar Rak", "Memindahkan pallet...");
+        executor.execute(() -> {
+            try {
+                JSONObject item = new JSONObject();
+                item.put("wms_stock_rak_id", lot.optLong("stock_id"));
+                item.put("kode_barang", first(lot, "kode_barang"));
+                item.put("kode_rak_asal", first(lot, "kode_rak"));
+                item.put("pallet_code", first(lot, "kode_pallet"));
+                item.put("qty", lot.optInt("qty_pcs"));
+                JSONObject request = new JSONObject();
+                request.put("adjustment", true);
+                request.put("id_cabang", currentBranchId());
+                request.put("target_rak", rack);
+                request.put("items", new JSONArray().put(item));
+                JSONObject result = apiClient.confirmWmsTransfer(request);
+                uiHandler.post(() -> {
+                    showStockAdjustmentSearch(query, null, true);
+                    new AlertDialog.Builder(this).setTitle("Transfer Antar Rak")
+                            .setMessage(fallback(first(result, "message", "msg"), "Pallet telah dipindahkan."))
+                            .setPositiveButton("Tutup", null).show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> showApiError("Transfer Antar Rak", "Pallet belum dapat dipindahkan.", e,
+                        () -> showStockAdjustmentForm(query, lot, true)));
+            }
+        });
+    }
+
     private LinearLayout primaryActionPanel() {
         LinearLayout panel = dashboardGroup("Penerimaan & penempatan");
         panel.addView(dashboardTileRow(
                 dashboardTile("Incoming", "Scan nota barang datang", R.drawable.ic_box, BLUE, v -> showApiIncoming()),
-                dashboardTile("Transfer Rak", "Pindahkan barang antar rak", R.drawable.ic_scan, GREEN, v -> showTransferStocks())));
+                dashboardTile("Penyesuaian Stok", "Transfer rak atau GOOD ke BAD", R.drawable.ic_scan, GREEN, v -> showStockAdjustments())));
         panel.addView(dashboardListTile("Inventory", "Cek stok dan lokasi setelah penempatan", R.drawable.ic_warehouse, Color.rgb(220, 53, 69), v -> showInventory()));
         return panel;
     }
@@ -8411,46 +9140,33 @@ public class MainActivity extends Activity {
 
     private LinearLayout dashboardUserCard() {
         LinearLayout userCard = userLoginCard();
-        GradientDrawable banner = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(29, 78, 216), Color.rgb(30, 64, 144)});
-        banner.setCornerRadius(dp(18));
-        userCard.setBackground(banner);
         userCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         LinearLayout userTop = horizontal();
 
         TextView avatar = new TextView(this);
         avatar.setText(initials(fallback(authSession.getUserName(), "User")));
-        avatar.setTextColor(Color.WHITE);
+        avatar.setTextColor(BLUE);
         avatar.setTextSize(15);
         avatar.setTypeface(Typeface.DEFAULT_BOLD);
         avatar.setGravity(Gravity.CENTER);
         avatar.setIncludeFontPadding(false);
-        avatar.setBackground(round(Color.argb(38,255,255,255), Color.argb(55,255,255,255), 14));
+        avatar.setBackground(round(SUBTLE, SUBTLE_BORDER, 12));
         LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         avatarLp.setMargins(0, 0, dp(12), 0);
         userTop.addView(avatar, avatarLp);
 
         LinearLayout identity = vertical();
         TextView userName = title(fallback(authSession.getUserName(), "User"), 15);
-        userName.setTextColor(Color.WHITE);
         userName.setSingleLine(true);
         userName.setEllipsize(TextUtils.TruncateAt.END);
         identity.addView(userName);
         TextView role = small(fallback(authSession.getRoleLabel(), "User Login"));
         role.setTextSize(12);
-        role.setTextColor(Color.rgb(219,234,254));
         role.setSingleLine(true);
         role.setEllipsize(TextUtils.TruncateAt.END);
         identity.addView(role);
         userTop.addView(identity, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView logout = compactAction("Logout", v -> {
-            authSession.clear();
-            showLogin();
-        });
-        logout.setTextColor(Color.WHITE);
-        logout.setBackground(pressable(Color.argb(25,255,255,255), Color.argb(50,255,255,255), 10));
-        userTop.addView(logout);
         userCard.addView(userTop);
 
         role.setText(fallback(authSession.getRoleLabel(), "User Login") + " · "

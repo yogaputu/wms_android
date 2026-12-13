@@ -16,8 +16,8 @@ android {
         applicationId "com.budimas.wms"
         minSdk 21
         targetSdk 35
-        versionCode 23
-        versionName "1.0.22"
+        versionCode 33
+        versionName "1.0.32"
         multiDexEnabled true
         // Searchable master pickers and calendar are now the default Loading UI.
         buildConfigField "boolean", "ENABLE_LOADING_UI_REFRESH", (project.findProperty("BUDIMAS_LOADING_UI_REFRESH") ?: "true")
@@ -66,6 +66,7 @@ configurations.configureEach {
 }
 
 dependencies {
+    implementation "com.google.firebase:firebase-messaging:24.1.2"
     implementation "androidx.core:core:1.13.1"
     implementation "androidx.print:print:1.0.0"
     implementation "com.google.android.gms:play-services-code-scanner:16.1.0"

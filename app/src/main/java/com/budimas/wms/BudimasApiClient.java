@@ -50,6 +50,10 @@ public class BudimasApiClient {
         }
     }
 
+    public JSONArray getNotifications() throws Exception {
+        return get("supervisor-notifications/poll?limit=20", session.getToken()).getJSONArray("items");
+    }
+
     public JSONObject getWmsIncomingNoteDetails(String nota) throws Exception {
         return get("incoming/incoming/note-details/" + encode(nota), session.getToken());
     }
@@ -96,6 +100,35 @@ public class BudimasApiClient {
         appendQuery(path, "type_rak", typeRak);
         appendQuery(path, "status_rak", statusRak);
         return get(path.toString(), session.getToken());
+    }
+
+    public JSONObject getRackMasterRows(String search, String type, String branch) throws Exception {
+        StringBuilder path = new StringBuilder("wms/racks?limit=80");
+        appendQuery(path, "search", search);
+        appendQuery(path, "type_rak", type);
+        appendQuery(path, "id_cabang", branch);
+        return get(path.toString(), session.getToken());
+    }
+
+    public JSONObject getRackWarehouses() throws Exception {
+        return get("wms/warehouses?for_rack=1", session.getToken());
+    }
+
+    public JSONObject getRackGroups() throws Exception {
+        return get("wms/principal-groups", session.getToken());
+    }
+
+    public JSONObject getRackProducts(int id) throws Exception {
+        return get("wms/racks/" + id + "/products", session.getToken());
+    }
+
+    public JSONObject searchRackProducts(String search) throws Exception {
+        return get("wms/products/options?limit=50&search=" + encode(search), session.getToken());
+    }
+
+    public JSONObject saveRack(int id, JSONObject payload) throws Exception {
+        return id == 0 ? post("wms/racks", payload, session.getToken())
+                : request("PUT", "wms/racks/" + id, payload, session.getToken());
     }
 
     public JSONObject getIncomingPlacementOptions(boolean pallet, String branch, String search) throws Exception {
@@ -179,6 +212,13 @@ public class BudimasApiClient {
         return post("quarantine/quarantine/qc", payload, session.getToken());
     }
 
+    public JSONObject getWmsQuarantineTargetPallets(int quarantineId, String rack, String search) throws Exception {
+        StringBuilder path = new StringBuilder("quarantine/quarantine/" + quarantineId + "/target-pallets?");
+        appendQuery(path, "target_rack", rack);
+        appendQuery(path, "search", search);
+        return get(path.toString(), session.getToken());
+    }
+
     public JSONObject getWmsTemporaryStocks(String search) throws Exception {
         return getWmsTemporaryStocks(search, "");
     }
@@ -219,6 +259,28 @@ public class BudimasApiClient {
 
     public JSONObject getWmsStockOpnameRacks(int stockOpnameId) throws Exception {
         return get("wms/mobile/stock-opname/" + stockOpnameId + "/racks", session.getToken());
+    }
+
+    public JSONObject getAdjustmentLots(String branchId, String search) throws Exception {
+        StringBuilder path = new StringBuilder("wms/stock-adjustment/lots?");
+        appendQuery(path, "id_cabang", branchId);
+        appendQuery(path, "search", search);
+        return get(path.toString(), session.getToken());
+    }
+
+    public JSONObject moveGoodToBad(JSONObject payload) throws Exception {
+        return post("wms/stock-adjustment/good-to-bad", payload, session.getToken());
+    }
+
+    public JSONObject getWmsBadStock(int stockOpnameId, String branchId) throws Exception {
+        StringBuilder path = new StringBuilder(stockOpnameId > 0
+                ? "wms/mobile/stock-opname/" + stockOpnameId + "/bad-stock?" : "wms/bad-stock?");
+        appendQuery(path, "id_cabang", branchId);
+        return get(path.toString(), session.getToken());
+    }
+
+    public JSONObject confirmWmsBadStock(int stockOpnameId, JSONObject payload) throws Exception {
+        return post("wms/mobile/stock-opname/" + stockOpnameId + "/bad-stock", payload, session.getToken());
     }
 
     /**
